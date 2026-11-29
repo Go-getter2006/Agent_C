@@ -6,7 +6,7 @@ const LEVELS=['已掌握','基本掌握','待加强','未练习'];
 const COLORS=['var(--portrait-mastered)','var(--portrait-basic)','var(--portrait-weak)','var(--portrait-none)'];
 const BASE=-Math.PI/2,TAU=2*Math.PI;
 const level=(p:KnowledgeItem)=>LEVELS.includes(p.level)?p.level:'未练习';
-export type MasteryPanel={title:string;points?:KnowledgeItem[]};
+export type MasteryPanel={title:string;points?:KnowledgeItem[];allPoints?:boolean};
 type Painted={key:string;start:number;end:number;fill:string};
 type Anchor={start:number;end:number;fill:string};
 type Motion={id:number;mode:'in'|'out';anchor:Anchor;previous:Painted[];from:number|null;keyboard:boolean};
@@ -24,8 +24,9 @@ function colour(p:KnowledgeItem){
 }
 function arc(start:number,end:number){
  const p=(a:number,r:number)=>({x:210+Math.cos(a)*r,y:210+Math.sin(a)*r});
- const a=p(start,188),b=p(end,188),c=p(end,99),d=p(start,99),big=end-start>Math.PI?1:0;
- return `M${a.x},${a.y}A188,188 0 ${big} 1 ${b.x},${b.y}L${c.x},${c.y}A99,99 0 ${big} 0 ${d.x},${d.y}Z`;
+ const inner=188-(188-99)*2/3;
+ const a=p(start,188),b=p(end,188),c=p(end,inner),d=p(start,inner),big=end-start>Math.PI?1:0;
+ return `M${a.x},${a.y}A188,188 0 ${big} 1 ${b.x},${b.y}L${c.x},${c.y}A${inner},${inner} 0 ${big} 0 ${d.x},${d.y}Z`;
 }
 function Ring({points,path,motion,painted,number,onDrill,onPoint}:{points:KnowledgeItem[];path:string[];motion:Motion|null;painted:React.MutableRefObject<Painted[]>;number:React.MutableRefObject<number|null>;onDrill:(path:string[],anchor:Anchor,keyboard:boolean)=>void;onPoint:(point:KnowledgeItem)=>void}){
  const selected=selectedPoints(points,path),names=path.length===0?LEVELS:path.length===1?[...new Set(selected.map(p=>p.group||'其他'))]:selected.map(p=>p.id||p.name);
@@ -67,12 +68,13 @@ function Ring({points,path,motion,painted,number,onDrill,onPoint}:{points:Knowle
      onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(part,true);}else if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();refs.current[(i+(e.key==='ArrowRight'?1:display.length-1))%display.length]?.focus();}}}/>) }
     {motion?.mode==='in'&&progress<1&&<path d={arc(lerp(motion.anchor.start,BASE+.006,progress),lerp(motion.anchor.end,BASE+TAU-.006,progress))}
      fill={motion.anchor.fill} opacity={Math.max(0,1-Math.max(0,(progress-.35)/.65))} aria-hidden="true" pointerEvents="none"/>}
-    <text x="210" y="211" dominantBaseline="central" textAnchor="middle" className="portrait-centre-value" aria-label={percent===null?'暂无评分':`${percent}%`}>{shown===null?'—':<>{shown}<tspan>%</tspan></>}</text>
+    <text x="210" y="198" dominantBaseline="central" textAnchor="middle" className="portrait-centre-value" aria-label={percent===null?'暂无评分':`${path.length?'本组平均掌握程度':'已掌握知识点占比'} ${percent}%`}>{shown===null?'—':<>{shown}<tspan>%</tspan></>}</text>
+    <text x="210" y="240" textAnchor="middle" className="portrait-centre-label">{path.length?'本组平均掌握程度':'已掌握知识点占比'}</text>
    </svg>
    {active&&hover&&<div id={tooltip} role="tooltip" className="portrait-ring-tooltip" style={{left:hover.x,top:hover.y}}><strong>{active.name}</strong><span>{active.items.length} 个知识点 · 占本层 {selected.length?Math.round(100*active.items.length/selected.length):0}%</span>{path.length===2&&<span>{active.items[0].degree==null?'尚未练习':`掌握程度 ${active.items[0].degree}%`}</span>}</div>}
   </div>
   <div className="portrait-mastery-nav"><div className="portrait-level-heading"><b>{path.length===0?'掌握档位':path.length===1?'知识大类':'具体知识点'}</b><small>{parts.length} 项</small></div>
-   <div className="portrait-level-list">{parts.map(part=><button key={part.key} disabled={!part.items.length} onClick={e=>choose(part,e.detail===0)} onPointerEnter={()=>highlight(part.key)} onPointerLeave={()=>setHover(null)} onFocus={()=>highlight(part.key)} onBlur={()=>setHover(null)}><i style={{background:fill(part)}}/><span>{part.name}</span>{path.length<2&&<b>{part.items.length}<small>{selected.length?Math.round(100*part.items.length/selected.length):0}%</small></b>}<ChevronRight size={12}/></button>)}</div>
+   <div className={"portrait-level-list"+(path.length===0?" is-overview":"")}>{parts.map(part=><button key={part.key} disabled={!part.items.length} onClick={e=>choose(part,e.detail===0)} onPointerEnter={()=>highlight(part.key)} onPointerLeave={()=>setHover(null)} onFocus={()=>highlight(part.key)} onBlur={()=>setHover(null)}><i style={{background:fill(part)}}/><span>{part.name}</span>{path.length<2&&<b>{part.items.length}<small>{selected.length?Math.round(100*part.items.length/selected.length):0}%</small></b>}<ChevronRight size={12}/></button>)}</div>
   </div>
  </div>;
 }
@@ -81,9 +83,9 @@ export function MasteryOverview({points,open}:{points:KnowledgeItem[];open:(pane
  const drill=(path:string[],anchor:Anchor,keyboard:boolean)=>{history.current[view.path.length]=anchor;setView({path,motion:{id:++sequence.current,mode:'in',anchor,keyboard,previous:painted.current,from:number.current}});};
  const back=(depth:number,keyboard:boolean)=>{const anchor=history.current[depth];if(!anchor)return;history.current=history.current.slice(0,depth);setView({path:view.path.slice(0,depth),motion:{id:++sequence.current,mode:'out',anchor,keyboard,previous:painted.current,from:number.current}});};
  return <section className="card portrait-card portrait-mastery">
-  <header className="portrait-head"><div><h2>知识掌握</h2><p>哪些知识已经掌握</p></div><button className="portrait-small-button" onClick={()=>open({title:'全部知识点',points})}><List size={13}/>知识点列表</button></header>
+  <header className="portrait-head"><div><h2>知识掌握</h2><p>哪些知识已经掌握</p></div><button className="portrait-small-button" onClick={()=>open({title:'全部知识点',points,allPoints:true})}><List size={13}/>知识点列表</button></header>
   <nav className="portrait-breadcrumb" aria-label="当前知识层级"><button onClick={e=>back(0,e.detail===0)} disabled={!view.path.length}>全部知识</button>{view.path.map((name,i)=><span key={name}><ChevronRight size={11}/><button disabled={i===view.path.length-1} onClick={e=>back(i+1,e.detail===0)}>{name}</button></span>)}{view.path.length>0&&<button className="portrait-back" aria-label="返回上一层知识" onClick={e=>back(view.path.length-1,e.detail===0)}><ArrowLeft size={13}/></button>}</nav>
   <Ring points={points} path={view.path} motion={view.motion} painted={painted} number={number} onDrill={drill} onPoint={point=>open({title:point.name,points:[point]})}/>
-  <footer className="portrait-footer"><span>{view.path.length?'本组平均掌握程度':'整体已掌握占比'}</span><button onClick={()=>open({title:view.path.join(' · ')||'全部知识点',points:selectedPoints(points,view.path)})}>查看本层知识点<ArrowUpRight size={12}/></button></footer>
+  <footer className="portrait-footer"><span>{view.path.length?'本组平均掌握程度':'整体已掌握占比'}</span><button onClick={()=>open({title:view.path.join(' · ')||'全部知识点',points:selectedPoints(points,view.path),allPoints:!view.path.length})}>查看本层知识点<ArrowUpRight size={12}/></button></footer>
  </section>;
 }

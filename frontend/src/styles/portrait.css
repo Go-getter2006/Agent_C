@@ -16,6 +16,48 @@
 .portrait-legacy-details>summary{font-size:13px;color:var(--ink-2);cursor:pointer;padding:12px 3px}.portrait-legacy-details[open]>summary{margin-bottom:8px}
 @media(prefers-reduced-motion:reduce){.learning-portrait *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 
-@media(max-width:600px){}
+/* 本轮：细圆环、可读轴名、连续热力色带与同轨对齐的行动区。 */
+.portrait-centre-label{font:400 14px var(--font-ui);fill:var(--ink-3)}
+.portrait-level-list.is-overview{max-height:none;overflow:visible}
+.portrait-axis-label{font-weight:700}
+.portrait-dimensions>button>span,.portrait-dimensions small,.portrait-legends{font-weight:400}
+.portrait-heat-scale{display:flex;align-items:center;gap:8px;font-size:10px;white-space:nowrap}
+.portrait-heat-scale>i{display:block;width:150px;height:10px;border:1px solid var(--line);border-radius:3px}
+.portrait-dialog.knowledge-dialog{width:min(1100px,calc(100vw - 32px))}
+.knowledge-details-tools{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.knowledge-details-tools>input{flex:1;min-width:0}
+.knowledge-details .level-summary{margin-bottom:24px}
+.knowledge-details .kp-group{margin-bottom:24px}
+.progress-actions-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:350px 350px;gap:22px}
+.progress-actions-layout>.card{height:100%;min-height:0;min-width:0;margin:0;display:flex;flex-direction:column;overflow:hidden}
+.progress-actions-layout>.card>.card-head{flex-shrink:0;align-items:flex-start}
+.progress-actions-layout>.card>.card-body{flex:1;min-height:0;padding-top:16px}
+.progress-actions-layout .field-sm{width:auto;max-width:170px;min-height:34px;font-size:12px;padding:6px 9px}
+.progress-actions-layout select.field-sm{padding-right:30px;min-width:110px}
+.progress-errors-card{grid-row:span 2}
+.progress-errors-card>.card-body{display:flex;flex-direction:column;padding-bottom:0}
+.progress-errors-scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding-right:12px;scrollbar-color:var(--ink-3) var(--surface-3);scrollbar-width:thin}
+.progress-errors-scroll::-webkit-scrollbar{width:8px}
+.progress-errors-scroll::-webkit-scrollbar-track{background:var(--surface-3)}
+.progress-errors-scroll::-webkit-scrollbar-thumb{background:var(--portrait-none);border-radius:8px;border:1px solid var(--surface)}
+.progress-error-actions{list-style:none;margin:0;padding:0}
+.progress-error-actions>li{padding:17px 0;border-bottom:1px solid var(--line)}
+.progress-error-actions>li:first-child{padding-top:0}
+.progress-error-title{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:8px}
+.progress-error-title>button{background:none;border:0;padding:0;font:600 15px/1.65 var(--font-ui);color:var(--ink);text-align:left}
+.progress-error-title>button:hover{color:var(--brand)}
+.progress-error-title>.pill{flex-shrink:0;margin-top:4px}
+.progress-error-bottom{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px}
+.progress-error-bottom>.btn{flex-shrink:0}
+.progress-error-actions .note{font-size:12px;line-height:1.7}
+.progress-other-actions{flex-shrink:0;border-top:1px solid var(--line);padding:17px 0 20px;max-height:200px;overflow-y:auto}
+.progress-other-actions>h3{font-size:12px;color:var(--ink-3);margin-bottom:12px}
+.progress-other-actions>div{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:12px 0}
+.progress-other-actions>div>span{font-size:13px}
+.progress-other-actions small{display:block;color:var(--ink-3);font-size:11px;margin-top:4px;line-height:1.6}
+.progress-other-actions .btn{flex-shrink:0}
+.progress-trend-summary{text-align:center;margin-top:10px;font-size:12px}
+@media(max-width:1050px){.progress-actions-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto}.progress-errors-card{grid-row:auto;height:auto!important;max-height:720px}.progress-errors-scroll{min-height:240px;max-height:450px}.progress-activity-card,.progress-trend-card{min-height:320px!important}}
+@media(max-width:600px){.progress-actions-layout{gap:18px}.progress-actions-layout>.card>.card-head{flex-wrap:wrap;gap:12px}.progress-actions-layout .field-sm{max-width:100%}.progress-error-title{gap:8px}.progress-error-title>button{font-size:14px}.progress-error-bottom{align-items:flex-start;flex-direction:column}.portrait-heat-scale>i{width:100px}.knowledge-details-tools{align-items:stretch;flex-wrap:wrap}}
 
 .portrait-centre-value{font-variant-numeric:tabular-nums}.portrait-sector,.portrait-mastery-nav button,.portrait-breadcrumb button{touch-action:manipulation}

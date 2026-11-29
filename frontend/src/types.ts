@@ -230,14 +230,18 @@ export interface ProgressData {
   knowledge: { topic: string; items: KnowledgeItem[] }[];
   // 只在数据结构这边有：作业要用到、还薄弱的 C 语言基础（只有档位）
   foundation: { name: string; level: string; segments: number; supports: string[]; text: string }[];
-  errors: { name: string; count: number; last: ProblemRef; lastTime: string; status: string }[];
+  errors: { name: string; count: number; last: ProblemRef; lastTime: string; status: string;
+    problemCount?: number; knowledge?: string; domain?: string;
+    action?: { labelId: number; reviewId: number | null; title: string } | null }[];
   activity: {
+    firstVersion?: string;
     homeworks: Homework[];
     tried: number;
     passed: number;
     avgToPass: number | null;
     avgSubmissions: number | null;
-    weeks: { label: string; start: string; submissions: number; passed: number }[];
+    weeks: { label: string; start: string; submissions: number; passed: number;
+      firstTried?: number; firstPassed?: number; domains?: Record<string, { tried: number; passed: number }> }[];
   };
   next: NextItem[];
 }
@@ -286,6 +290,7 @@ export interface ReviewTurn { id: string; question: string; answer: string }
 
 export interface ReviewCurrent {
   itemId: number;
+  title?: string;
   lead: string;
   quiz: QuizView;
 }

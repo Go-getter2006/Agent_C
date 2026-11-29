@@ -217,4 +217,4 @@
 }
 
 /* 学生与教师共用的四图画像令牌 */
-:root{--portrait-mastered:#32816b;--portrait-basic:#6a8dbf;--portrait-weak:#c47c6c;--portrait-none:#aeb7c2;--portrait-domain-1:#7a88b0;--portrait-domain-2:#5f9296;--portrait-domain-3:#a47d99;--portrait-domain-4:#a5896b;--portrait-ability:#39877c;--portrait-week:#b85d42;--portrait-history-high:#a6bacb;--portrait-history-low:#cbd5de;--portrait-history-band:#edf2f6;--portrait-grid:#e6ebef;--portrait-heat-1:#f0edf8;--portrait-heat-2:#dbd6ee;--portrait-heat-3:#ada5d1;--portrait-heat-4:#796eae;--portrait-heat-5:#53477f}
+:root{--portrait-mastered:#32816b;--portrait-basic:#70a4d4;--portrait-weak:#9e283c;--portrait-none:#929da8;--portrait-domain-1:#7a88b0;--portrait-domain-2:#5f9296;--portrait-domain-3:#a47d99;--portrait-domain-4:#a5896b;--portrait-ability:#39877c;--portrait-week:#b85d42;--portrait-history-high:#a6bacb;--portrait-history-low:#cbd5de;--portrait-history-band:#edf2f6;--portrait-grid:#e6ebef;--portrait-heat-ink:#000000;--portrait-heat-1:#f0edf8;--portrait-heat-2:#dbd6ee;--portrait-heat-3:#ada5d1;--portrait-heat-4:#796eae;--portrait-heat-5:#53477f}

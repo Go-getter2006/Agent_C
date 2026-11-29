@@ -35,27 +35,31 @@ function Plan({ items, onGo }: { items: ReviewItemView[]; onGo: (id: number) => 
   );
 }
 
-interface Requested { itemId: number; attemptId: number; title: string; done: boolean }
+interface Requested { itemId: number; attemptId: number; title: string; done: boolean; requestKey?: string }
 
 /** 点了“去复习”：新开一段对话，智能体先说正在出题，题好了就在这里作答。 */
-function RequestChat({ itemId, title, layout, onReady, onAsked, onDone }: {
-  itemId: number; title: string; layout: Layout; onReady: (quiz: QuizView) => void; onAsked: () => void; onDone: () => void;
+function RequestChat({ itemId, errorLabelId, title, layout, onReady, onAsked, onDone }: {
+  itemId: number; errorLabelId?: number; title: string; layout: Layout;
+  onReady: (quiz: QuizView, itemId: number, title?: string) => void; onAsked: () => void; onDone: () => void;
 }) {
   const [quiz, setQuiz] = useState<QuizView | null>(null);
   const [lead, setLead] = useState<string | undefined>();
   const [error, setError] = useState("");
   const [round, setRound] = useState(0);
+  const [responseItem, setResponseItem] = useState(itemId);
+  const [responseTitle, setResponseTitle] = useState(title);
   useEffect(() => {
     let alive = true;
     setQuiz(null);
     setError("");
-    api.requestReview(itemId)
-      .then((r) => { if (!alive) return; setQuiz(r.quiz); setLead(r.lead); onReady(r.quiz); })
+    (errorLabelId ? api.requestErrorReview(errorLabelId) : api.requestReview(itemId))
+      .then((r) => { if (!alive) return; setQuiz(r.quiz); setLead(r.lead); setResponseItem(r.itemId);
+        setResponseTitle(r.title ?? title); onReady(r.quiz, r.itemId, r.title); })
       .catch((e: Error) => { if (alive) setError(e.message); });
     return () => { alive = false; };
-  }, [itemId, round]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [itemId, errorLabelId, round]); // eslint-disable-line react-hooks/exhaustive-deps
   if (quiz) {
-    return <ReviewChat key={quiz.attemptId} quiz={quiz} lead={lead} layout={layout} onChange={(q) => { setQuiz(q); if (q.state === "done") onReady(q); }}
+    return <ReviewChat key={quiz.attemptId} quiz={quiz} lead={lead} layout={layout} onChange={(q) => { setQuiz(q); if (q.state === "done") onReady(q, responseItem, responseTitle); }}
       onNext={onDone} nextLabel="看复习安排" onAsked={onAsked} />;
   }
   return (
@@ -86,7 +90,7 @@ function ReviewList({ d, currentTitle, waiting, history, requested, selected, on
   d: ReviewPage | null; currentTitle: string | null; waiting: boolean; history: ReviewAttemptRow[];
   requested: Requested | null; selected: string; onOpen: (key: string) => void;
 }) {
-  const requestKey = requested ? `i${requested.itemId}` : "";
+  const requestKey = requested ? requested.requestKey ?? `i${requested.itemId}` : "";
   return (
     <div className="topic-pane">
       <header className="topic-head">
@@ -376,11 +380,12 @@ export default function Review() {
 
   const historyId = key.startsWith("a") ? Number(key.slice(1)) : null;
   const requestId = key.startsWith("i") ? Number(key.slice(1)) : null;   // 点了“去复习”的那一项
+  const errorLabelId = /^e\d+$/.test(key) ? Number(key.slice(1)) : undefined;
   const requestTitle = requestId !== null
     ? [...(d?.due ?? []), ...(d?.upcoming ?? [])].find((x) => x.id === requestId)?.title ?? "复习题" : null;
   const historyTitle = rows.find((a) => a.attemptId === historyId)?.title ?? (quiz?.attemptId === historyId ? currentTitle : null);
   const title = key === "now" ? currentTitle ?? "今天的复习" : key === "plan" ? "复习安排"
-    : requestTitle ?? historyTitle ?? "复习题";
+    : errorLabelId ? requested?.title ?? "针对常见错误的复习" : requestTitle ?? historyTitle ?? "复习题";
   const go = (id: number) => open(`i${id}`);
   const pane = <ReviewList d={d ?? null} currentTitle={currentTitle} waiting={waiting} history={rows}
     requested={requested && requested.attemptId !== quiz?.attemptId ? requested : null} selected={key} onOpen={open} />;
@@ -391,10 +396,10 @@ export default function Review() {
   else if (key === "now" && quiz) {
     body = <ReviewChat key={quiz.attemptId} quiz={quiz} lead={quiz.state !== "done" ? current?.lead : undefined} layout={layout} onChange={update}
       onNext={next} nextLabel={(d.due.length ?? 0) > 1 ? "下一题" : "看复习安排"} onAsked={history.reload} />;
-  } else if (requestId !== null) {
-    body = <RequestChat key={requestId} itemId={requestId} title={requestTitle ?? "复习题"} layout={layout}
-      onReady={(q) => {
-        setRequested({ itemId: requestId, attemptId: q.attemptId, title: requestTitle ?? "复习题", done: q.state === "done" });
+  } else if (requestId !== null || errorLabelId) {
+    body = <RequestChat key={key} itemId={requestId ?? 0} errorLabelId={errorLabelId} title={requestTitle ?? (errorLabelId ? "这处常见错误" : "复习题")} layout={layout}
+      onReady={(q, actualItemId, actualTitle) => {
+        setRequested({ itemId: actualItemId, attemptId: q.attemptId, title: actualTitle ?? requestTitle ?? "复习题", done: q.state === "done", requestKey: key });
         history.reload(); reloadStatus();
       }}
       onAsked={history.reload} onDone={() => { data.reload(); open("plan"); }} />;

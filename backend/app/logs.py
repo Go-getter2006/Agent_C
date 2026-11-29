@@ -60,7 +60,7 @@ KINDS: dict[str, str] = {
 }
 MAX_IDS = 5000   # 开发者全选所有班时也够
 # 导出文件的格式版本：列或 data 里的字段改了就改这个（logs-2：加“栏目”“代码”两列、复习小题全过程、可选提交源码）
-EXPORT_VERSION = "logs-8"
+EXPORT_VERSION = "logs-9"
 MAX_DAYS = 366
 TTL_DAYS = 7
 

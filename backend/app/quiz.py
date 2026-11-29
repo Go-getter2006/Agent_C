@@ -188,12 +188,17 @@ def can_start(s: Session, user_id: str, skill_code: str, at: dt.datetime | None 
 
 
 def choose_item(s: Session, user_id: str, skill_code: str, rng: random.Random | None = None,
-                exclude_scenes: set[str] | None = None, has_bug: bool | None = None) -> m.QuizItem | None:
+                exclude_scenes: set[str] | None = None, has_bug: bool | None = None,
+                error_code: str | None = None) -> m.QuizItem | None:
     """选一道这个技能的小题。按最近 10 道控制“正确代码”占 40%~50%，具体哪道随机。"""
     rng = rng or _rng
     items = s.scalars(select(m.QuizItem).where(
         m.QuizItem.skill_code == skill_code, m.QuizItem.verified.is_(True),
         m.QuizItem.owner_user_id.is_(None))).all()   # 专门给别人出的题不拿来用
+    if error_code is not None:
+        # 针对常见错误的入口不能换成同技能下另一种错误，正误计划也不能放宽。
+        items = [i for i in items if i.error_code == error_code and
+                 (has_bug is None or i.has_bug == has_bug)]
     if not items:
         return None
     recent = s.execute(

@@ -67,6 +67,8 @@ class Plan:
     p_bug: float = 0.5
     correct_ratio: float | None = None
     window: int = 0
+    target_error: str = ""
+    source_label_id: int | None = None
 
 
 def _student_errors(s: Session, user_id: str, skill: str) -> list[str]:
@@ -75,15 +77,18 @@ def _student_errors(s: Session, user_id: str, skill: str) -> list[str]:
         .join(m.Submission, (m.Submission.server_id == m.SubmissionLabel.server_id)
               & (m.Submission.submission_id == m.SubmissionLabel.submission_id))
         .where(m.Submission.user_id == user_id, m.SubmissionLabel.skill_code == skill,
-               m.SubmissionLabel.is_current.is_(True))
-        .order_by(m.Submission.submission_id.desc())).all()
+               m.SubmissionLabel.is_current.is_(True), m.SubmissionLabel.confidence >= .5,
+               m.SubmissionLabel.error_code != "OT99",
+               m.Submission.judgement.not_in(("AC", "PENDING", "UNKNOWN", "")))
+        .order_by(m.Submission.submit_time.desc(), m.Submission.submission_id.desc())).all()
     stuck = s.scalars(select(m.StuckPoint.error_code).where(
         m.StuckPoint.user_id == user_id, m.StuckPoint.skill_code == skill).order_by(m.StuckPoint.id.desc())).all()
-    return [c for c in dict.fromkeys([r[0] for r in rows] + list(stuck)) if c]
+    return [c for c in dict.fromkeys([r[0] for r in rows] + list(stuck)) if c and c != "OT99"]
 
 
 def make_plan(s: Session, user_id: str, skill: str, reason: str, origin: tuple[int, int] | None = None,
-              review_item: m.ReviewItem | None = None, rng: random.Random | None = None) -> Plan:
+              review_item: m.ReviewItem | None = None, rng: random.Random | None = None,
+              focus_label: m.SubmissionLabel | None = None) -> Plan:
     rng = rng or quiz._rng
     level = mastery.skill_state(s, user_id, skill).level
     history = select(m.QuizItem.has_bug, m.QuizAttempt.confidence, m.QuizAttempt.correct).join(
@@ -121,10 +126,16 @@ def make_plan(s: Session, user_id: str, skill: str, reason: str, origin: tuple[i
         notes.append("同一技能换一个场景，独立检验判断、定位和修改")
     else:
         prefer_own = reason != "review"
+    errors = _student_errors(s, user_id, skill)
+    if focus_label is not None:
+        errors = list(dict.fromkeys([focus_label.error_code, *errors]))
+        notes.append("学生从常见错误选择复习：新题只针对选中的错误，其余同技能错误仅作背景")
     return Plan(user_id=user_id, skill=skill, reason=reason, quiz_type=quiz_type, has_bug=has_bug, level=level,
-                errors=_student_errors(s, user_id, skill), origin=origin, prefer_own=prefer_own,
+                errors=errors, origin=origin, prefer_own=prefer_own,
                 overconfident=overconfident, notes=notes, bug_rule=bug_rule, p_bug=p_bug,
-                correct_ratio=round(ratio, 4) if recent else None, window=len(recent))
+                correct_ratio=round(ratio, 4) if recent else None, window=len(recent),
+                target_error=focus_label.error_code if focus_label is not None else "",
+                source_label_id=focus_label.id if focus_label is not None else None)
 
 
 # ============================================================ 自造检查数据
@@ -644,21 +655,26 @@ _SYSTEM = """你在给一名学 C 语言课程的大学生出一道很短的检�
 不用 system、文件、网络；不出现题号；不用 emoji。"""
 
 
-def _own_mistake(s: Session, user_id: str, skill: str) -> str:
+def _own_mistake(s: Session, user_id: str, skill: str, label_id: int | None = None) -> str:
     """他以前在这个技能上写错的地方：最近一次有行号的标注，摘出前后两行（去掉学号姓名）。出题时参考易错点，不照抄。"""
     row = s.execute(
         select(m.SubmissionLabel.server_id, m.SubmissionLabel.submission_id, m.SubmissionLabel.line)
         .join(m.Submission, (m.Submission.server_id == m.SubmissionLabel.server_id)
               & (m.Submission.submission_id == m.SubmissionLabel.submission_id))
         .where(m.Submission.user_id == user_id, m.SubmissionLabel.skill_code == skill,
-               m.SubmissionLabel.is_current.is_(True), m.SubmissionLabel.line.is_not(None))
-        .order_by(m.Submission.submission_id.desc()).limit(1)).first()
+               m.SubmissionLabel.is_current.is_(True),
+               m.SubmissionLabel.confidence >= .5, m.SubmissionLabel.error_code != "OT99",
+               *([m.SubmissionLabel.id == label_id] if label_id is not None else [m.SubmissionLabel.line.is_not(None)]))
+        .order_by(m.Submission.submit_time.desc(), m.Submission.submission_id.desc()).limit(1)).first()
     if row is None:
         return ""
     lines = (source_text(s, row.server_id, row.submission_id) or "").replace("\r\n", "\n").split("\n")
-    if not 1 <= row.line <= len(lines):
+    if row.line is not None and 1 <= row.line <= len(lines):
+        a, b = max(0, row.line - 3), min(len(lines), row.line + 2)
+    elif label_id is not None:
+        a, b = 0, len(lines)  # 没有可信定位时给原稿，不捏造错误行。
+    else:
         return ""
-    a, b = max(0, row.line - 3), min(len(lines), row.line + 2)
     student = s.get(m.Student, user_id)
     return llm.strip_identity("\n".join(f"{i + 1:>3}| {lines[i]}" for i in range(a, b)), user_id,
                               student.name if student else "")
@@ -691,10 +707,12 @@ def from_llm(s: Session, plan: Plan, rng: random.Random) -> m.QuizItem | None:
             raise ValueError("代码里有不允许的内容")
         return d
 
-    mistake = _own_mistake(s, plan.user_id, plan.skill)
+    mistake = _own_mistake(s, plan.user_id, plan.skill, plan.source_label_id)
     errors = [n for n in dict.fromkeys(error_name(c) for c in plan.errors) if n]
     user = (f"【技能】{skill_name(plan.skill)}\n【他在这个技能上现在是】{plan.level}\n"
             f"【他犯过的错误】{'、'.join(errors) or '没有记录'}\n"
+            + (f"【本次唯一复习重点】{error_name(plan.target_error)}。换新场景检验这个易错点，不要换成其他错误。"
+               "若给正确代码，也要让正确写法体现对这一问题的正确处理。\n" if plan.target_error else "")
             + (f"【他以前在这里写错的地方（只参考易错点，不照抄、不复用原题）】\n{mistake}\n" if mistake else "")
             + ("【他的作答习惯】常常很有把握却答错\n" if plan.overconfident else "") +
             f"【这道题的代码要{'有一处错' if plan.has_bug else '是对的，但带一个容易被误认为错的写法'}】\n"
@@ -765,7 +783,8 @@ def from_template(s: Session, plan: Plan, rng: random.Random) -> m.QuizItem | No
         return None
     bank = s.scalars(select(m.QuizItem).where(
         m.QuizItem.skill_code == plan.skill, m.QuizItem.source == "bank", m.QuizItem.verified.is_(True))).all()
-    pool = [b for b in bank if b.has_bug == plan.has_bug]
+    pool = [b for b in bank if b.has_bug == plan.has_bug and
+            (not plan.target_error or b.error_code == plan.target_error)]
     rng.shuffle(pool)
     for base in pool:
         used = set(re.findall(r"[A-Za-z_]\w*", base.template + base.shown_code))
@@ -793,17 +812,18 @@ def from_template(s: Session, plan: Plan, rng: random.Random) -> m.QuizItem | No
 
 
 def from_bank(s: Session, plan: Plan, rng: random.Random) -> m.QuizItem | None:
-    return quiz.choose_item(s, plan.user_id, plan.skill, rng, has_bug=plan.has_bug)
+    return quiz.choose_item(s, plan.user_id, plan.skill, rng, has_bug=plan.has_bug,
+                            error_code=plan.target_error or None)
 
 
 # ============================================================ 入口
 def generate(s: Session, user_id: str, skill: str, reason: str, origin: tuple[int, int] | None = None,
              review_item: m.ReviewItem | None = None, rng: random.Random | None = None,
-             trace: dict | None = None) -> m.QuizItem | None:
+             trace: dict | None = None, focus_label: m.SubmissionLabel | None = None) -> m.QuizItem | None:
     """给这个学生出一道检验 skill 的小题。出不了返回 None。
     trace：传一个 dict 进来，填上这次的出题计划和试了哪些出题器（决策记录用）。"""
     rng = rng or quiz._rng
-    plan = make_plan(s, user_id, skill, reason, origin, review_item, rng)
+    plan = make_plan(s, user_id, skill, reason, origin, review_item, rng, focus_label)
     if trace is not None:
         trace.update(plan=plan, tried=[])
     order: list[Callable] = []
