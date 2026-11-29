@@ -198,8 +198,6 @@ _SYSTEM = """你是 C 语言课程的助教。一名学生刚做完一道复习�
 
 def analyze(s: Session, attempt: m.QuizAttempt, facts: dict) -> str:
     """大模型对这几次出错的分析；没写出合格的返回空串（只列事实）。"""
-    from .chat.validate import _leaks
-
     if not llm.available():
         return ""
     item = s.get(m.QuizItem, attempt.item_id)
@@ -240,15 +238,11 @@ def analyze(s: Session, attempt: m.QuizAttempt, facts: dict) -> str:
         text = str(d.get("analysis") or "").strip()
         if not text:
             raise ValueError("analysis 是空的")
-        if len(text) > 260:   # 要求 200 字以内，稍微超一点不算错
-            raise ValueError(f"太长了（{len(text)} 字），要 200 字以内")
-        if "```" in text or _leaks(text, tests):
-            raise ValueError("不能贴代码块、不能出现测试数据")
         return text
 
     try:
         return llm.call_json("quiz_recap", course_prompt(_SYSTEM, course_of(attempt.skill_code or "C")),
-                             llm.strip_identity(user, attempt.user_id), validate, retries=1, max_tokens=400)
+                             llm.strip_identity(user, attempt.user_id), validate, retries=0, max_tokens=None, content_field="analysis")
     except llm.LLMUnavailable:
         return ""
 

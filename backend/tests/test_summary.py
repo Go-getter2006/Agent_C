@@ -97,7 +97,7 @@ def test_summary_compares_two_approaches_on_big_rewrite(demo, monkeypatch):
         llm.set_backend(None)
 
 
-def test_tutor_sees_everything_but_student_never_sees_tests(demo):
+def test_tutor_receives_evidence_and_privacy_instructions_without_a_content_gate(demo):
     sid = demo["server_id"]
     seen = []
 
@@ -106,25 +106,20 @@ def test_tutor_sees_everything_but_student_never_sees_tests(demo):
         if "分析" in messages[0]["content"][:20]:
             return json.dumps({"intent": "DEBUG", "skillCode": "", "hasAttempt": False, "icap": "active",
                                "answerCorrect": None, "understood": False}), 50, 20
-        # 写回复的大模型想把一组测试输入原样告诉学生：要被拦下，退回模板
-        with db.session_scope() as s:
-            tc = s.scalars(select(m.Testcase).where(m.Testcase.server_id == sid, m.Testcase.problem_id == 406)).first()
-            leaked = tc.input_bytes.decode("utf-8").strip()
-        return json.dumps({"before": f"试试这组输入：{leaked}", "quote": None, "code": None, "after": "", "issues": ["boundary"]},
-                          ensure_ascii=False), 200, 60
+        return json.dumps({"before": "根据你的学情，先检查边界。", "issues": ["boundary"]}, ensure_ascii=False), 200, 60
 
     with db.session_scope() as s:
         workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
     llm.set_backend(backend)
     try:
-        with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
-            workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
+        with db.session_scope() as s:
+            out = workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
+            assert "根据你的学情，先检查边界。" in workflow.message_text(out[-1])
         prompt = next(x for x in seen if "【这次的任务】" in x)
         assert "【题目】" in prompt and "【共用测试点】" in prompt and "这道题他每次的提交" in prompt
         assert UID not in prompt and "林晓" not in prompt
-        with db.session_scope() as s:
-            assert all("试试这组输入" not in workflow.message_text(msg) for msg in s.scalars(
-                select(m.ChatMessage).where(m.ChatMessage.user_id == UID, m.ChatMessage.role == "agent")))
+        assert "回复里绝不能出现这些数据" in prompt
+        assert len([x for x in seen if "【这次的任务】" in x]) == 1
     finally:
         llm.set_backend(None)
 

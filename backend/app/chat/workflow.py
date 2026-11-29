@@ -24,8 +24,8 @@ log = logging.getLogger("chat")
 
 BUTTONS = {"think": "我想自己想想", "hint": "再给点提示", "tell": "直接讲给我"}
 ASK_WHY_TEXT = "这次提交为什么错了？"
-# 这些步骤不调用大模型，一律用固定模板
-TEMPLATE_ONLY = {"ack", "ask_which", "passed", "pending"}
+# 只保留“我想自己想想”的操作确认；缺资料或未提交不能把学生问题挡回固定提示。
+STATE_ONLY = {"ack"}
 # 智能体刚指出问题，学生不同意（“没关系吧”“反正后面会比较”）：当成在回答，按没答对往上帮一级
 _PUSHBACK = re.compile(r"(没关系|不影响|没问题吧|不对吧|不是吧|反正|应该可以|不会错|没错啊|没错吧|有什么问题)")
 
@@ -295,27 +295,19 @@ def _stuck_step(s: Session, ctx: context.Ctx, rnd: m.ChatRound, answer_ok: bool 
     return "explain", "H3", rs, with_code
 
 
-# ------------------------------------------------------------ 生成与校验
+# ------------------------------------------------------------ 生成与展示
 def _produce(s: Session, ctx: context.Ctx, decision: Decision, flow: str, text: str, history: list[tuple[str, str]],
              prior: m.StuckPoint | None, prior_ref: str, kind: str,
              visible_titles: dict[str, str], reflect=None, retro_hist=None,
              plan_text: str | None = None,
              compare: retro.Comparison | None = None, retro_focus: int = 0) -> tuple[validate.Draft, str, dict, int]:
-    testcases = (ctx.evidence or {}).get("testCases", []) + list(ctx.all_tests)   # 全部测试点都不能出现在回复里
+    testcases = (ctx.evidence or {}).get("testCases", []) + list(ctx.all_tests)
     if compare is not None:
         testcases += compare.tests
 
-    def run_check(d: validate.Draft) -> list[str]:
-        return validate.check(
-            d, help_level=decision.help_level, reveal_level=decision.reveal_level, kind=kind,
-            source=None if flow == "retro" else ctx.source,
-            testcases=testcases, reference=ctx.reference, current_title=ctx.problem.title if ctx.problem else "",
-            visible_titles=visible_titles, knowledge=ctx.knowledge)
-
     if flow in ("plan", "plan_step") and plan_text is not None:   # 解题流程图（chat/plan.py），话已经生成并核对过
         draft = validate.Draft(before=plan_text)
-        problems = run_check(draft)
-        return draft, ("llm" if llm.available() else "template"), {"ok": not problems, "problems": problems}, 0
+        return draft, ("llm" if llm.available() else "template"), {"ok": True, "problems": []}, 0
 
     if flow == "retro":   # 回看或对比提交：按对应版本的评测记录回答
         # 对比只用之前的学生问题解指代，避免把旧回复谈到的其他版本当作本轮证据。
@@ -325,7 +317,7 @@ def _produce(s: Session, ctx: context.Ctx, decision: Decision, flow: str, text: 
         draft = retro.reply(retro_hist or [], text, testcases, ctx.course,
                             recent=talk.dialogue(conversation, ctx.user_id, ctx.user_name),
                             who=(ctx.user_id, ctx.user_name), compare=compare, materials=materials,
-                            focus=retro_focus, student_notes=prompt_context.student_notes(ctx), check=run_check)
+                            focus=retro_focus, student_notes=prompt_context.student_notes(ctx))
         return draft, "llm", {"ok": True, "problems": []}, 0
 
     if flow == "reflect":   # 通过后的回顾：接着他说的回一两句（chat/summary.py）
@@ -333,13 +325,12 @@ def _produce(s: Session, ctx: context.Ctx, decision: Decision, flow: str, text: 
 
         said, source = summary.reflect_reply(reflect, text, testcases, ctx.course, statement=ctx.statement,
                                              recent=talk.dialogue(history, ctx.user_id, ctx.user_name),
-                                             who=(ctx.user_id, ctx.user_name), check=lambda value: run_check(validate.Draft(before=value)))
+                                             who=(ctx.user_id, ctx.user_name))
         return validate.Draft(before=said), source, {"ok": True, "problems": []}, max(0, llm.last_attempts.get() - 1)
 
-    if flow in TEMPLATE_ONLY:
+    if flow in STATE_ONLY and text == BUTTONS["think"]:
         draft = reply.state_reply(ctx, flow)
-        problems = run_check(draft)
-        return draft, "state", {"ok": not problems, "problems": problems}, 0
+        return draft, "state", {"ok": True, "problems": []}, 0
 
     materials = prompt_context.build(s, ctx)
     testcases.extend(materials.tests)
@@ -348,18 +339,13 @@ def _produce(s: Session, ctx: context.Ctx, decision: Decision, flow: str, text: 
     book_searched = False
     book_evidence = {}
 
-    def checked(draft: validate.Draft) -> list[str]:
-        if draft.quote is None and flow == "help" and decision.help_level in ("H0", "H1") and not reply.ctx_located(ctx):
-            draft.quote = reply.default_quote(ctx)
-        return run_check(draft)
-
     draft = reply.generate_llm(ctx, decision, flow, text, history, prior_ref, materials=materials,
-                               book_evidence=book_evidence, book_directory=book_directory, check=checked)
+                               book_evidence=book_evidence, book_directory=book_directory)
     if isinstance(draft, textbook.Lookup):
         book_searched = True
         book_evidence = textbook.retrieve(s, ctx.course, text, history, book_directory, draft)
         draft = reply.generate_llm(ctx, decision, flow, text, history, prior_ref, materials=materials,
-                                   book_evidence=book_evidence, check=checked)
+                                   book_evidence=book_evidence)
     checks = {"ok": True, "problems": []}
     if ctx.knowledge:
         checks["textbookLookup"] = {"available": book_available, "searched": book_searched,

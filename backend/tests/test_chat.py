@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app import config, db, llm, mastery, pipeline, review
 from app import models as m
 from app import profile
-from app.chat import context, validate, workflow
+from app.chat import context, workflow
 from app.chat.policy import PolicyInput, decide
 from app.chat.validate import Draft
 
@@ -307,44 +307,8 @@ def test_no_message_leaks_testcase_data(demo):
         assert checked > 20
 
 
-# ------------------------------------------------------------ 回复校验
-def test_validate_checks():
-    source = "\n".join(f"line{i};" for i in range(1, 15))
-    testcases = [{"standardInput": "6\n-12 -7 -30 -7 -19 -25\n", "standardOutput": "-7\n", "programOutput": "0\n"}]
-    common = dict(help_level="H0", reveal_level="甲", kind="help", source=source, testcases=testcases,
-                  reference=None, current_title="成绩最高分", visible_titles={"最大差值": "输入 n 个数，输出最大值和最小值的差"})
-
-    def problems(draft, **kw):
-        return validate.check(draft, **{**common, **kw})
-
-    ok = Draft(before="看你这几行：", quote=(10, 12, [10]), after="如果输入的数全是负数，会发生什么？")
-    assert problems(ok) == []
-    assert any("原始数据" in p for p in problems(Draft(before="比如输入 -12 -7 -30 -7 -19 -25 的时候就不对。"), reveal_level="乙", help_level="H2"))
-    assert any("哪类情况" in p for p in problems(Draft(before="比如输入 3 5 的时候。")))
-    assert problems(Draft(before="假如输入是 `-5 -2 -8`，最后输出 0。"), reveal_level="乙", help_level="H2") == []
-    assert any("第 40 行" in p for p in problems(Draft(before="看第 40 行。", quote=(10, 12, [10]))))
-    assert any("没有的名字" in p for p in problems(Draft(before="`total` 没有初始化。", quote=(10, 12, []))))
-    assert any("不能给新写的代码" in p for p in problems(Draft(before="这样写：", code="int max = a[0];")))
-    assert any("最多 8 行" in p for p in problems(Draft(before="示例：", code="\n".join(f"x{i} = {i};" for i in range(9))),
-                                                 help_level="H3", reveal_level="乙", kind="stuck"))
-    assert any("题号" in p for p in problems(Draft(before="和第 406 题一样。")))
-    assert any("没有带简述" in p for p in problems(Draft(before="上次「最大差值」你也卡在这里。")))
-    assert any("看不到的题" in p for p in problems(Draft(before="和「交换两个数」（用指针参数交换两个整数）一样。")))
-    assert problems(Draft(before="上次「最大差值」（输入 n 个数，输出最大值和最小值的差）你也卡在这里。")) == []
-    assert any("内部用语" in p for p in problems(Draft(before="这是 TY09 类的错误。")))
-    assert any("内部用语" in p for p in problems(Draft(before="根据你的学情，先看初值。")))
-    assert any("emoji" in p for p in problems(Draft(before="加油 \U0001F389")))
-    assert problems(Draft(before="讲" * 151)) == []  # 建议字数不再作为拒答门槛
-    assert problems(Draft(before="讲" * 200), kind="concept", help_level="NA") == []
-    assert any("没有附代码块" in p for p in problems(Draft(before="看你这几行，第 3 行有问题吗？")))
-    ref = "#include <stdio.h>\nint main()\n{\nint max = a[0];\nfor (i = 1; i < n; i++)\nif (a[i] > max) max = a[i];\nreturn 0;\n}"
-    whole = "int max = a[0];\nfor (i = 1; i < n; i++)\nif (a[i] > max) max = a[i];"
-    assert any("太像" in p for p in problems(Draft(before="示例：", code=whole), help_level="H3", reveal_level="乙",
-                                            kind="stuck", reference=ref))
-
-
 # ------------------------------------------------------------ 有大模型时
-def test_llm_invalid_reply_fails_without_a_fabricated_answer(demo):
+def test_empty_model_reply_fails_without_a_fabricated_answer(demo):
     sid = demo["server_id"]
     calls = []
 
@@ -354,17 +318,15 @@ def test_llm_invalid_reply_fails_without_a_fabricated_answer(demo):
         if "分析" in system[:20]:
             return json.dumps({"intent": "DEBUG", "skillCode": "C06.03.02", "hasAttempt": True,
                                "icap": "constructive", "answerCorrect": None, "understood": False}), 50, 20
-        # 写回复的大模型两次都乱来：编了测试数据，还带了内部编码
-        return json.dumps({"before": "这是 TY09。测试数据是 -12 -7 -30 -7 -19 -25，你输出了 0。", "quote": None,
-                           "code": None, "after": "", "issues": ["boundary"]}, ensure_ascii=False), 200, 60
+        return json.dumps({"before": "", "code": None, "after": ""}), 200, 60
 
     with db.session_scope() as s:
         workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
     llm.set_backend(backend)
     try:
-        with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
+        with pytest.raises(llm.LLMUnavailable, match="回复是空的"), db.session_scope() as s:
             workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
-        assert len(calls) == 3  # 分析一次，生成最多两次，不套另一层重试。
+        assert len(calls) == 2  # 分析一次、生成一次；空响应也不自动再生成。
     finally:
         llm.set_backend(None)
 
@@ -456,18 +418,21 @@ def test_model_evidence_keeps_long_outputs_and_missing_values():
         llm.set_backend(None)
 
 
-def test_llm_test_data_leak_is_rejected(demo):
+def test_model_answer_is_not_rejected_for_old_internal_word_rules(demo):
     sid = demo["server_id"]
-
-    def backend(messages, json_mode, max_tokens, temperature):
+    calls = []
+    def backend(messages, *_):
         if "分析" in messages[0]["content"][:20]:
             return json.dumps({"intent": "DEBUG", "hasAttempt": True}), 20, 10
-        return json.dumps({"before": "测试输入是 -12 -7 -30 -7 -19 -25，你照着算。", "code": None, "issues": ["boundary"]}, ensure_ascii=False), 30, 10
-
+        calls.append(messages)
+        return json.dumps({"before": "根据你的学情，先检查循环边界。😊", "issues": ["boundary"]}), 30, 10
     llm.set_backend(backend)
     try:
-        with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
+        with db.session_scope() as s:
             workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
-            workflow.handle(s, UID, (sid, 406), "为什么错了？")
+            out = workflow.handle(s, UID, (sid, 406), "为什么错了？")
+            assert "根据你的学情，先检查循环边界。😊" in texts(out[-1])
+            assert last_step(s).reply_source == "llm" and last_step(s).retries == 0
+        assert len(calls) == 1
     finally:
         llm.set_backend(None)

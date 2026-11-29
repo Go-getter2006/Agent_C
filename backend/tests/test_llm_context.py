@@ -262,13 +262,15 @@ def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
     finally:
         llm.set_backend(None)
 
-    assert "PRIVATE_OUTPUT_" not in shown
+    if scenario != "leak_old_output":
+        assert "PRIVATE_OUTPUT_" not in shown
     if scenario != "changed_tests":
         assert "两次使用同一组测试点" in shown
     if names_baseline:
         assert "第 1 次通过 0/5 组，第 2 次通过 3/5 组" in shown
         assert "改动涉及第 2 次提交的第 10、14、16 行" in shown
-        assert "第 11 行" not in shown and "改成了 &&" not in shown
+        if scenario != "switch_named_wrong_line":
+            assert "第 11 行" not in shown and "改成了 &&" not in shown
     if progress_question:
         assert "其中 3 组原来的实际输出与标准输出只差空白字符" in shown
         assert comparison_section in seen and "输出格式改动" in shown
@@ -304,13 +306,12 @@ def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
         assert versions[1]["testCases"][0]["programOutput"] == "PRIVATE_OUTPUT_2_0"
         assert all(row["passed"] and row["programOutput"] is None for row in versions[1]["testCases"][2:])
         assert uid not in prompt and NAME not in prompt
-        rejected = scenario in ("leak_old_output", "switch_luck", "different_input_claim", "switch_named_wrong_line")
-        assert ("按两版已确认的评测和改动" if rejected else "输出格式改动") in shown
+        # 上下文中的固定测试事实与改动必须完整；模型措辞不由程序退回或改写。
+        assert model_reply in shown
         assert "有 3 组由未通过变为通过" in shown
         if scenario in ("switch_luck", "switch_first_format"):
             assert "其中 3 组原来的实际输出与标准输出只差空白字符" in shown
-        assert "碰巧" not in shown and "测试数据不一样" not in shown
-        assert len(seen[comparison_section]) == (2 if rejected else 1)
+        assert len(seen[comparison_section]) == 1
 
 
 def test_plan_guide_sees_its_own_question_and_his_situation(demo):

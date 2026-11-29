@@ -77,7 +77,7 @@ def test_model_analyses_the_past_mistakes_once(demo):
         with db.session_scope() as s:
             b = _finish_ok(s, "C06.03.02")
             rc = recap.for_attempt(s, b)
-            assert rc["source"] == "facts" and rc["analysis"] == "" and rc["items"]   # 不拿模板凑分析
+            assert rc["source"] == "llm" and rc["analysis"] == "```c\nint max = a[0];\n```" and rc["items"]
     finally:
         llm.set_backend(None)
 
