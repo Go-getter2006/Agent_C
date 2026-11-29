@@ -7,7 +7,7 @@
    大模型给不出合格的步骤（或者没配大模型）就不出流程图，按平常的引导走：按技能拼出来的步骤会误导，不用。
 2. 学生选卡在哪几步（可多选），或者“都不会”：从选中的第一步开始。每一回合只讲一步：点出关键知识点，
    再问一个让他自己说出这一步怎么做的问题；答上了换下一步，没答上就讲得更具体一点，两次还没答上讲清楚原理再往下走。
-   这一回合大模型没写出合格的话，才用固定的句子讲这一步（不让他干等）。
+   引导正文由模型生成，不按字数、代码块和问号退回；模型故障如实报告，不用固定教学句子替代。
 3. 进度跟着对话走：每条引导消息带着流程图（当前这一步高亮、做完的打勾）和状态（content["plan"]，学生端看不到）。
    他问了别的、贴了代码、交了提交，就退出流程图，按平常的对话来。
 """
@@ -196,26 +196,17 @@ def guiding(recent: str = "", situation: list[str] | None = None, who: tuple[str
 
 def guide(steps: list[dict], i: int, tries: int, said: str, statement: str, course: str,
           tests: list[dict], document=None) -> tuple[str, str]:
-    """引导第 i 步（从 0 数）：(话, llm / template)。tries：这一步他已经没答上几次。
+    """引导第 i 步（从 0 数）：(模型原答复, llm)。tries：这一步他已经没答上几次。
     最近的对话和他的情况由 guiding() 给。"""
-    from .validate import _leaks
-
     extra = _GUIDING.get()
     recent, situation, who = extra.get("recent", ""), extra.get("situation") or [], extra.get("who") or ("", "")
 
-    fallback = guide_template(steps, i, tries)
-    if not llm.available():
-        return fallback, "template"
     last = tries >= 2
 
     def validate(d: dict) -> str:
         out = str(d.get("reply") or "").strip()
-        if not out or len(out) > 200:
-            raise ValueError("太长或是空的")
-        if "```" in out or _leaks(out, tests):
-            raise ValueError("不能贴代码、不能出现测试数据")
-        if not last and not out.rstrip().endswith(("？", "?")):
-            raise ValueError("要以一个问题结尾")
+        if not out:
+            raise ValueError("模型没有返回引导正文")
         return out
 
     flow = "\n".join(f"{k + 1}. {st['title']}" + (f"：{st['how']}" if st.get("how") else "")
@@ -226,11 +217,9 @@ def guide(steps: list[dict], i: int, tries: int, said: str, statement: str, cour
             + ("\n【他的情况】\n" + "\n".join(situation) if situation else "")
             + ("\n【最近的对话】\n" + recent if recent else "")
             + ("\n【他刚才说的】\n" + llm.strip_identity(said, *who) if said else ""))
-    try:
-        return llm.call_json("plan_guide", course_prompt(_GUIDE, course), user, validate, retries=1, max_tokens=None,
-                             pages=pdftext.guide_pages(document, statement, said), non_thinking=True), "llm"
-    except llm.LLMUnavailable:
-        return fallback, "template"
+    return llm.call_json("plan_guide", course_prompt(_GUIDE, course), user, validate, retries=0, max_tokens=None,
+                         pages=pdftext.guide_pages(document, statement, said), non_thinking=True,
+                         text_fallback=False, content_field="reply"), "llm"
 
 
 def active(msg: m.ChatMessage | None) -> dict | None:

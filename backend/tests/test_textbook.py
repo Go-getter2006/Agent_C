@@ -308,7 +308,7 @@ def test_private_book_uses_exact_pdf_anchors_and_preserves_citations(demo, tmp_p
             assert hello["blocks"][0]["text"] == "你好！今天想聊点什么？😊" and not hello.get("textbook")
             calls.clear()
             good_morning = client.post("/api/threads/new/messages", json={"text": "早上好"})
-            assert good_morning.status_code == 200 and len(calls) == 2
+            assert good_morning.status_code == 200 and len(calls) == 1
             assert good_morning.json()["messages"][-1]["blocks"][0]["text"] == "早上好！"
             with db.session_scope() as s:
                 step = s.query(m.ChatStep).order_by(m.ChatStep.id.desc()).first()
@@ -320,19 +320,19 @@ def test_private_book_uses_exact_pdf_anchors_and_preserves_citations(demo, tmp_p
             no_match = client.post("/api/threads/new/messages", json={"text": "教材哪里讲了 Rust？"}).json()
             assert len(calls) == 1 and not no_match["messages"][-1].get("textbook")
             calls.clear()
-            repaired = client.post("/api/threads/new/messages", json={"text": "看一下 array index"}).json()
-            assert len(calls) == 3 and repaired["messages"][-1]["textbook"]
-            for question in ("请解释 array index", "数组下标怎么取", "展示完整教材"):
-                calls.clear()
-                repaired = client.post("/api/threads/new/messages", json={"text": question})
-                assert repaired.status_code == 200 and len(calls) == 3
-                assert repaired.json()["messages"][-1]["textbook"] == msg["textbook"]
+            missing = client.post("/api/threads/new/messages", json={"text": "看一下 array index"})
+            assert missing.status_code == 502 and len(calls) == 1  # 无有效章节且没有正文；不再请求修格式。
             calls.clear()
-            partial = client.post("/api/threads/new/messages", json={"text": "换一种说法解释数组下标"})
-            assert partial.status_code == 200 and len(calls) == 3
-            partial_msg = partial.json()["messages"][-1]
-            assert partial_msg["blocks"][0]["text"] == "第一个元素从位置 0 开始数。"
-            assert not partial_msg.get("textbook")
+            direct_explanation = client.post("/api/threads/new/messages", json={"text": "请解释 array index"})
+            assert direct_explanation.status_code == 200 and len(calls) == 1
+            assert direct_explanation.json()["messages"][-1]["blocks"][0]["text"] == "数组首元素的下标为 0。"
+            for question in ("数组下标怎么取", "展示完整教材", "换一种说法解释数组下标"):
+                calls.clear()
+                partial = client.post("/api/threads/new/messages", json={"text": question})
+                assert partial.status_code == 200 and len(calls) == 2
+                partial_msg = partial.json()["messages"][-1]
+                assert partial_msg["blocks"][0]["text"] in ("数组首元素的下标为 0。", "第一个元素从位置 0 开始数。")
+                assert not partial_msg.get("textbook")
             with db.session_scope() as s:
                 old = s.get(m.ChatMessage, msg["id"])
                 old.content = {**old.content, "textbook": [{k: ref[k] for k in ("edition", "section", "anchor", "path")}]}

@@ -48,9 +48,13 @@ def test_vision_reply_reuses_sidebar_and_selected_judge_run(ctx, fake, monkeypat
         monkeypatch.setattr(config, "DEEPSEEK_VISION_MODEL", "deepseek-flash")
         monkeypatch.setattr(httpx, "post", post)
         materials = prompt_context.build(s, bound)
-        draft = reply.generate_llm(bound, Decision("R00", "H1", "甲", "help"), "help", question, [],
-                                   materials=materials)
-        assert draft.before == "先检查计算表达式。"
+        if display == "rejected":
+            with pytest.raises(llm.LLMUnavailable) as failed:
+                reply.generate_llm(bound, Decision("R00", "H1", "甲", "help"), "help", question, [], materials=materials)
+            assert failed.value.status == 400
+        else:
+            draft = reply.generate_llm(bound, Decision("R00", "H1", "甲", "help"), "help", question, [], materials=materials)
+            assert draft.before == "先检查计算表达式。"
         assert calls[0]["model"] == "deepseek-flash"
         assert all("max_tokens" not in call for call in calls)
         content = calls[0]["messages"][1]["content"]
@@ -71,13 +75,7 @@ def test_vision_reply_reuses_sidebar_and_selected_judge_run(ctx, fake, monkeypat
                  c["programOutput"]) for c in cases] == [
             ("1 1\n", "2\n", None), ("2 3\n", "5\n", "7\n")]
         assert cases[1]["firstDiffLine"] == 1
-        if display == "rejected":
-            assert len(calls) == 2 and calls[1]["model"] == config.DEEPSEEK_MODEL
-            fallback = calls[1]["messages"][1]["content"]
-            assert isinstance(fallback, str) and "a*b+1" in fallback and fallback.endswith(question)
-            assert "没有附上可用的题面图片" in calls[1]["messages"][0]["content"]
-        else:
-            assert len(calls) == 1
+        assert len(calls) == 1  # 图请求失败也不静默去图重发。
 
 
 def test_teaching_prompt_is_editable_without_restarting(tmp_path, monkeypatch):

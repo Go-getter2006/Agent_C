@@ -108,7 +108,8 @@ def _http_backend(messages, json_mode: bool, max_tokens: int | None, temperature
 _pending: list[dict] = []
 _pending_lock = threading.Lock()
 _CHAT_PURPOSES = frozenset({"reply", "reflect_reply", "retro_reply", "retro_compare",
-                            "knowledge_reply", "knowledge_search", "reply_probe"})
+                            "knowledge_reply", "knowledge_search", "reply_probe", "plan_guide",
+                            "summary_compare", "quiz_recap"})
 
 
 def _record(prompt_id: str, ok: bool, attempts: int, started: float, tin: int, tout: int, error: str = "",
@@ -136,8 +137,9 @@ def flush_records(s) -> int:
 def call_json(prompt_id: str, system: str, user: str, validate: Callable[[dict], T],
               retries: int = 1, max_tokens: int | None = 800, *, pages: list[tuple[int, bytes]] | None = None,
               text_fallback: bool = True, images: list[tuple[str, bytes]] | None = None,
-              document: str = "", non_thinking: bool = True, temperature: float = 0.0, schema: dict | None = None) -> T:
-    """要求输出 JSON 并校验。max_tokens 为 None 时使用服务端默认值。"""
+              document: str = "", non_thinking: bool = True, temperature: float = 0.0, schema: dict | None = None,
+              content_field: str | None = None) -> T:
+    """结构化调用；content_field 允许对话直接展示模型原文。max_tokens=None 使用服务端默认值。"""
     if not available():
         raise LLMUnavailable("没有配置大模型")
     if "json" not in system.lower():
@@ -153,7 +155,7 @@ def call_json(prompt_id: str, system: str, user: str, validate: Callable[[dict],
             parts.append({"type": "text", "text": user})
         try:
             return _json_request(prompt_id, system, parts, validate, retries, max_tokens, config.DEEPSEEK_VISION_MODEL,
-                                 non_thinking, temperature, schema)
+                                 non_thinking, temperature, schema, content_field)
         except LLMUnavailable as exc:
             if not text_fallback or exc.status in (401, 402, 403, 429):
                 raise
@@ -161,7 +163,8 @@ def call_json(prompt_id: str, system: str, user: str, validate: Callable[[dict],
         system += "\n本次没有附上可用的题面图片。只根据文字和已有评测证据回答，不能推测图案。"
     if document:
         user = document + "\n\n" + user
-    return _json_request(prompt_id, system, user, validate, retries, max_tokens, config.DEEPSEEK_MODEL, non_thinking, temperature, schema)
+    return _json_request(prompt_id, system, user, validate, retries, max_tokens, config.DEEPSEEK_MODEL,
+                         non_thinking, temperature, schema, content_field)
 
 
 _JSON_FENCE = re.compile(r"\A```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\Z", re.IGNORECASE)
@@ -233,7 +236,8 @@ def decode_json_object(text: str, *, allow_extra_closers: bool = False, flat_fie
     return data, note
 
 
-def _json_request(prompt_id, system, user, validate, retries, max_tokens, model, non_thinking=False, temperature=0.0, schema=None):
+def _json_request(prompt_id, system, user, validate, retries, max_tokens, model, non_thinking=False, temperature=0.0, schema=None,
+                  content_field=None):
     last_attempts.set(0)
     hook = before_call.get()
     if hook is not None:
@@ -263,7 +267,11 @@ def _json_request(prompt_id, system, user, validate, retries, max_tokens, model,
                     raise ValueError("达到模型输出或上下文上限，JSON 未完整返回") from exc
                 if not text:
                     raise ValueError("模型没有返回正文") from exc
-                raise ValueError("模型正文不是有效 JSON") from exc
+                if content_field and not text.startswith(("{", "[", '"', "```json")):
+                    # 对话接口可展示模型直接返回的原文；不编造、不补写，不另调模型修格式。
+                    data, framing_note = {content_field: text}, "模型直接返回正文"
+                else:
+                    raise ValueError("模型正文不是有效 JSON") from exc
             if framing_note:
                 last = (last + "；" if last else "") + framing_note
             result = validate(data)
@@ -271,7 +279,8 @@ def _json_request(prompt_id, system, user, validate, retries, max_tokens, model,
             last_model.set(model)
             return result
         except ValueError as exc:
-            last, invalid = f"校验不通过：{exc}", True
+            prefix = "模型响应格式异常" if content_field else "校验不通过"
+            last, invalid = f"{prefix}：{exc}", True
             messages = messages[:2] + [{"role": "user", "content": f"上一次的输出不合格（{exc}）。请严格按要求重新输出。"}]
         except LLMUnavailable as exc:
             if exc.status is None or exc.status < 500 or attempt > retries or isinstance(user, list):

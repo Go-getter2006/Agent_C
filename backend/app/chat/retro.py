@@ -13,7 +13,6 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
-from typing import Callable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,7 +24,7 @@ from ..xdoj.assemble import assemble_submission
 from .prompt_context import PromptContext
 from .teaching import JUDGE_EVIDENCE_GUIDANCE
 from .text import dedent, quote_range
-from .validate import Draft, _leaks
+from .validate import Draft
 
 _ATTEMPT = re.compile(r"第\s*([0-9０-９]+|[一二三四五六七八九十两]{1,3})\s*(?:次|版)"
                       r"(?!\s*(?:循环|迭代|调用|输入|输出|打印))")
@@ -36,12 +35,6 @@ _COMPARE = re.compile(r"前后两次|两次提交|两版代码|两次.{0,16}(?:�
 _NAMED_COMPARE = re.compile(r"比较|相比|对比|比\s*第|(?:和|跟|与).{0,24}比|区别|差别|不同")
 _CHANGE_QUESTION = re.compile(r"改了|改动|变了|变化|有(?:没有|什么|啥)(?:好处|进步|改善|提升)|好在哪")
 _HISTORY_QUESTION = re.compile(r"(?:交|改|叫)了?(?:(?:这么|那么)多|好多|多(?:少)?)次|(?:当时|之前|上次).{0,10}(?:错|没过|修改)")
-_PAST_CODE_CHANGE = re.compile(r"第\s*(\d+)\s*行[^。！？\n]{0,28}?(?:改成了|换成了|变成了|替换成了)")
-_SPECULATION = re.compile(
-    r"碰巧|凑巧|恰巧|侥幸|运气|随机抽|随机选|抽样|"
-    r"(?:换|改用)(?:了|成|为)?(?:一批|另一批|另一组|不同的)(?:测试)?(?:输入|数据|用例|测试点)|"
-    r"(?:两次|前后|这次|上次).{0,10}(?:输入|数据|测试点).{0,6}(?:不同|不一样|不同批|比较简单|更简单|更容易)"
-)
 _CHINESE = {**dict(zip("一二三四五六七八九", range(1, 10))), "两": 2}
 
 
@@ -306,19 +299,16 @@ def _source_fences(text: str, sources: dict[int, str], allowed: set[int]) -> tup
                 if wanted and len(wanted) <= 8 and [line.strip() for line in lines[start:start + len(wanted)]] == wanted:
                     hits.append((no, start + 1, start + len(wanted)))
         if len(hits) != 1:
-            raise ValueError("代码引用请用 quotes 指明真实提交版本与行号，不要在 reply 里重写代码块")
+            return match[0]  # 普通示例或不明确的引用保留模型原文，不冒充学生源码，也不丢弃回答。
         recovered.append(_quote(sources, *hits[0], []))
         return ""
     prose = _SOURCE_FENCE.sub(replace, text).strip()
-    if "```" in prose:
-        raise ValueError("请把源码引用放进 quotes，reply 只保留解释")
     return prose, recovered
 
 
 def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement: str = "", recent: str = "",
           failure: str = "", who: tuple[str, str] = ("", ""), compare: Comparison | None = None,
-          materials: PromptContext | None = None, focus: int = 0, student_notes: str = "",
-          check: Callable[[Draft], list[str]] | None = None) -> Draft:
+          materials: PromptContext | None = None, focus: int = 0, student_notes: str = "") -> Draft:
     """让模型答本轮追问，引用由程序从相应提交的原始源码取行。"""
     aligned = compare.aligned() if compare is not None else []
     complete = compare.complete(aligned) if compare is not None else False
@@ -332,15 +322,6 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
             raise ValueError("reply 是空的")
         allowed = set(compare.nos) if compare is not None else {focus} if focus else set(sources)
         out, recovered = _source_fences(out, sources, allowed)
-        if _leaks(out, tests):
-            raise ValueError("解释里出现了隐藏测试数据，请只描述现象与差异类型，不复述具体值")
-        if _SPECULATION.search(out):
-            raise ValueError("对照同一组固定测试点，不能用运气或数据变化解释")
-        if diff is not None and diff.available and any(
-            not any(start <= int(line) <= end for start, end in diff.hunks)
-            for line in _PAST_CODE_CHANGE.findall(out)
-        ):
-            raise ValueError("把未修改的代码行说成改过了")
         quotes = {}
         requested = d.get("quotes")
         for item in requested[:2] if isinstance(requested, list) else []:
@@ -352,7 +333,7 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
                 continue
             raw_marks = item.get("mark")
             marks = [n for n in raw_marks if type(n) is int and a <= n <= b] if isinstance(raw_marks, list) else []
-            if marks and 1 <= a <= b <= len(sources[no].split("\n")) and b - a < 8:
+            if 1 <= a <= b <= len(sources[no].split("\n")):
                 quotes.setdefault(no, []).append(_quote(sources, no, a, b, marks))
         if compare is not None and diff.hunks and compare.nos[1] in sources \
                 and (not quotes or (focus == compare.nos[1] and focus not in quotes)):
@@ -361,8 +342,6 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
             quotes[no] = [_quote(sources, no, a, a, [a])]
         blocks = quotes.pop(focus, []) + [block for group in quotes.values() for block in group]
         draft = Draft(before=out, after=facts, submission_quotes=(blocks + recovered)[:2])
-        if check is not None and (problems := check(draft)):
-            raise ValueError("；".join(problems))
         return draft
 
     system = course_prompt(_SYSTEM + "\n\n" + JUDGE_EVIDENCE_GUIDANCE, course)
@@ -393,4 +372,5 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
         user += f"\n\n【最近的对话】\n{recent}"
     user += "\n\n【他问的】\n" + llm.strip_identity(text, *who)
     return llm.call_json("retro_compare" if compare is not None else "retro_reply", system, user, validate,
-                         retries=1, max_tokens=None, images=images, document=document)
+                         retries=0, max_tokens=None, images=images, document=document,
+                         text_fallback=False, content_field="reply")

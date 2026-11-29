@@ -1,4 +1,4 @@
-"""Production reply boundary: final checks, bounded retries, honest failures and source citations."""
+"""Production replies: no content gate or rewrite, original model text and real transport failures."""
 import json
 import pytest
 from fastapi.testclient import TestClient
@@ -14,38 +14,103 @@ def produce(s, ctx):
     return workflow._produce(s, ctx, Decision("R02", "NA", "甲", "concept"), "concept", "为什么", [], None, "", "concept", {})
 
 
-def test_final_validation_is_in_one_bounded_call_and_records_failure(database):
+@pytest.mark.parametrize("body", [
+    {"before": "根据你的学情，先看初值。这是 H0。"},
+    {"before": "第 406 题里，`total` 表示累计值。"},
+    {"before": "可以举一个 3 5 的例子。😊"},
+    {"before": "看第 999 行只是模型本轮的说法。"},
+    {"before": "可以这样理解。", "code": "int x = 0;\n" * 20},
+    {"before": "先看循环边界。", "issues": ["logic"]},
+    {"before": "先看循环边界。", "issues": ["logic"], "steps": ["先检查范围", "再读取元素"], "gap": 99},
+    {"before": "检查这一步。", "quote": {"from": 999, "to": 1000}},
+    {"before": "解释保留。", "quote": {"from": "wrong", "to": 1, "mark": "wrong"}},
+])
+def test_model_answer_is_not_rejected_or_rewritten_for_content(database, body):
     calls = []
     def backend(messages, *_):
         calls.append(messages)
-        return json.dumps({"before": "根据你的学情，这是 H0 的问题。"}, ensure_ascii=False), 100, 20
+        return json.dumps(body, ensure_ascii=False), 100, 20
     llm.set_backend(backend)
     try:
         with db.session_scope() as s:
-            with pytest.raises(llm.LLMUnavailable, match="内部用语"):
-                produce(s, context.Ctx(user_id="test"))
+            draft, source, checked, retries = workflow._produce(
+                s, context.Ctx(user_id="test", source="int a[3];"),
+                Decision("R12", "H0", "甲", "diagnose"), "diagnose", "为什么", [], None, "", "diagnose", {})
+            assert body["before"] in draft.before and source == "llm" and checked["ok"]
+            assert retries == 0 and len(calls) == 1
             llm.flush_records(s)
-            row = s.scalars(select(m.LlmCall).where(m.LlmCall.prompt_id == "reply").order_by(m.LlmCall.id.desc())).first()
-            assert not row.ok and row.attempts == 2 and "内部用语" in row.error
-        assert len(calls) == 2 and "内部用语" in calls[1][-1]["content"]
+            row = s.scalar(select(m.LlmCall).where(m.LlmCall.prompt_id == "reply").order_by(m.LlmCall.id.desc()))
+            assert row.ok and row.attempts == 1 and not row.error
     finally:
         llm.set_backend(None)
 
 
-def test_specific_final_failure_is_rewritten_once_and_counted(database):
+def test_plain_model_answer_is_preserved_without_a_format_rewrite(database):
     calls = []
-    def backend(messages, _json, maximum, _temp):
-        assert maximum is None
+    text = "先保证下标在数组内，再读元素。\n\n```c\nint x = 1;\n```"
+    def backend(messages, *_):
         calls.append(messages)
-        value = "请看第 999 行。" if len(calls) == 1 else "循环每次访问前，都要保证下标仍在数组范围内。"
-        return json.dumps({"before": value}, ensure_ascii=False), 100, 20
+        return text, 100, 20
     llm.set_backend(backend)
     try:
         with db.session_scope() as s:
-            draft, source, checked, retries = produce(s, context.Ctx(user_id="test", source="int a[3];"))
-            assert source == "llm" and retries == 1 and checked["ok"]
-            assert "数组范围" in draft.before and len(calls) == 2
-            assert "不存在的第 999 行" in calls[1][-1]["content"]
+            draft, source, checked, retries = produce(s, context.Ctx(user_id="test"))
+            blocks = reply.to_blocks(draft, context.Ctx(user_id="test"))
+            assert blocks[0]["text"] == text.split("\n")[0]
+            assert blocks[1]["lines"] == ["int x = 1;"]
+            assert source == "llm" and checked["ok"] and retries == 0 and len(calls) == 1
+    finally:
+        llm.set_backend(None)
+
+
+@pytest.mark.parametrize("flow", ["pending", "ask_which", "passed", "ack"])
+def test_missing_evidence_or_submission_does_not_replace_the_question_with_a_status(database, flow):
+    calls = []
+    answer = "用目前已有的代码也可以解释这个循环条件。"
+    def backend(messages, *_):
+        calls.append(messages)
+        return json.dumps({"before": answer}), 100, 20
+    llm.set_backend(backend)
+    try:
+        with db.session_scope() as s:
+            draft, source, _, retries = workflow._produce(
+                s, context.Ctx(user_id="test"), Decision("R00", "NA", "甲", flow),
+                flow, "为什么", [], None, "", flow, {})
+            assert draft.before == answer and source == "llm" and retries == 0 and len(calls) == 1
+    finally:
+        llm.set_backend(None)
+
+
+def test_failed_image_reply_does_not_silently_resend_without_images(database, monkeypatch):
+    calls = []
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "test-no-network")
+    monkeypatch.setattr(config, "DEEPSEEK_VISION_MODEL", config.DEEPSEEK_MODEL)
+    def upstream(*args, **kwargs):
+        calls.append(kwargs)
+        raise llm.LLMUnavailable("image upstream unavailable")
+    monkeypatch.setattr(llm, "_http_backend", upstream)
+    from app.chat.prompt_context import PromptContext
+    materials = PromptContext(document="", images=[("公开题图", b"test-image")], prefix="", index="", tests=[])
+    with pytest.raises(llm.LLMUnavailable, match="image upstream unavailable"):
+        reply.generate_llm(context.Ctx(user_id="test"), Decision("R02", "NA", "甲", "concept"),
+                           "concept", "图里为什么", [], materials=materials)
+    assert len(calls) == 1
+
+
+def test_incomplete_json_reports_the_real_failure_without_regeneration(database):
+    calls = []
+    def backend(messages, *_):
+        calls.append(messages)
+        return '{"before":"unfinished', 100, 20
+    llm.set_backend(backend)
+    try:
+        with db.session_scope() as s:
+            with pytest.raises(llm.LLMUnavailable, match="有效 JSON"):
+                produce(s, context.Ctx(user_id="test"))
+            llm.flush_records(s)
+            row = s.scalar(select(m.LlmCall).where(m.LlmCall.prompt_id == "reply").order_by(m.LlmCall.id.desc()))
+            assert not row.ok and row.attempts == 1
+        assert len(calls) == 1
     finally:
         llm.set_backend(None)
 
@@ -102,15 +167,16 @@ def test_source_fence_becomes_a_real_quote_but_new_code_cannot_pretend_to_be_one
     assert "```" not in text and "检查下标范围" in text
     block = blocks[0]
     assert "第 2 次" in block["caption"] and block["lines"][3 - block["start"]].strip() == "a[j] = 1;"
-    with pytest.raises(ValueError, match="真实提交版本与行号"):
-        retro._source_fences("```c\na[j] = 2;\n```", sources, {2})
+    example = "```c\na[j] = 2;\n```"
+    text, blocks = retro._source_fences(example, sources, {2})
+    assert text == example and blocks == []
 
 
 def test_failed_http_reply_rolls_back_messages_but_keeps_usage(demo):
     def backend(messages, *_):
         if "分析" in messages[0]["content"][:20]:
             return '{"intent":"CONCEPT","hasAttempt":false}', 20, 10
-        return json.dumps({"before": "根据你的学情，这是 H0。"}, ensure_ascii=False), 100, 20
+        raise llm.LLMUnavailable("upstream unavailable")
     with TestClient(create_app()) as client:
         assert client.post("/api/auth/login", json={"loginName": "2500000001", "password": "test-pass"}).status_code == 200
         with db.session_scope() as s:
@@ -124,5 +190,37 @@ def test_failed_http_reply_rolls_back_messages_but_keeps_usage(demo):
         with db.session_scope() as s:
             assert s.scalar(select(func.count()).select_from(m.ChatMessage)) == before
             row = s.scalars(select(m.LlmCall).where(m.LlmCall.prompt_id == "reply").order_by(m.LlmCall.id.desc())).first()
-            assert row and not row.ok and row.attempts == 2 and "内部用语" in row.error
+            assert row and not row.ok and row.attempts == 1 and row.error == "upstream unavailable"
 
+
+
+def test_plan_guidance_keeps_model_code_and_explanation_without_template(database):
+    from app.chat import plan
+    answer = "这是原因。" * 90 + "\n```c\nint i = 0;\n```"
+    calls = []
+    def backend(messages, *_):
+        calls.append(messages)
+        return json.dumps({"reply": answer}), 100, 250
+    llm.set_backend(backend)
+    try:
+        out, source = plan.guide([{"title": "读入", "how": "读取整数"}], 0, 0, "为什么", "题面", "C", [])
+        assert out == answer and source == "llm" and len(calls) == 1
+    finally:
+        llm.set_backend(None)
+    with pytest.raises(llm.LLMUnavailable):
+        plan.guide([{"title": "读入"}], 0, 0, "为什么", "题面", "C", [])
+
+
+def test_reflection_keeps_model_code_without_a_second_request(database):
+    from app.chat import summary
+    calls = []
+    answer = "可以用这个局部例子理解。\n```c\nint i = 0;\n```"
+    def backend(messages, *_):
+        calls.append(messages)
+        return json.dumps({"reply": answer}), 100, 40
+    llm.set_backend(backend)
+    try:
+        out, source = summary.reflect_reply(summary.ReflectFacts(ac=None, names=[], fix=[]), "我不知道", [], "C")
+        assert out == answer and source == "llm" and len(calls) == 1
+    finally:
+        llm.set_backend(None)

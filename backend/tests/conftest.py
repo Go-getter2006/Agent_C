@@ -232,7 +232,7 @@ def demo(tmp_path_factory, tmp_path):
 def offline_chat_model(monkeypatch):
     """Policy tests explicitly use offline demonstration answers; model/error tests exercise production."""
     from app import llm
-    from app.chat import workflow
+    from app.chat import plan, workflow
     from app.demo.replies import produce
     original = workflow._produce
     def fake(s, ctx, *args, **kwargs):
@@ -240,4 +240,10 @@ def offline_chat_model(monkeypatch):
             return original(s, ctx, *args, **kwargs)
         return produce(s, ctx, *args, **kwargs)
     monkeypatch.setattr(workflow, "_produce", fake)
+    original_guide = plan.guide
+    def fake_guide(steps, i, tries, *args, **kwargs):
+        if llm.available():
+            return original_guide(steps, i, tries, *args, **kwargs)
+        return plan.guide_template(steps, i, tries), "demo"
+    monkeypatch.setattr(plan, "guide", fake_guide)
     return original

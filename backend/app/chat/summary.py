@@ -5,10 +5,10 @@
   （原来的思路、现在的思路、区别和原来卡在哪），再问他为什么换；没有大模型时直接问他为什么换。
 - 最后问一句回顾的问题（当时卡住的关键是什么），让他自己说出来——自己解释比看答案记得牢。
 
-只对两天内的新通过发；一次就过的不发；每道题只发一次。不出现测试点的数据（对比也要过泄露检查）。
+只对两天内的新通过发；一次就过的不发；每道题只发一次。资料使用边界由提示词指导。
 
 学生回答了回顾的问题（reflect_facts、reflect_reply）：智能体接着他说的回一两句——说到点上就肯定、说得更准一点，
-说偏了就温和地点出关键；没有大模型时用模板。这一问一答单独一个回合（models.REFLECT_END），
+说偏了就温和地点出关键；模型故障不使用教学模板。这一问一答单独一个回合（models.REFLECT_END），
 挂到这道题前面没过时的技能和错误上，后台照常评“理解”，但不算求助回合。
 """
 from __future__ import annotations
@@ -45,18 +45,10 @@ _SYSTEM = """你是 C 语言课程的助教。一名学生一道题前面没通�
 
 def _compare_llm(before: list[str], after: list[str], tests: list[dict], course: str, statement: str = "",
                  problems: list[str] | None = None, who: tuple[str, str] = ("", "")) -> list[str] | None:
-    from .validate import _leaks
-
     def validate(d: dict) -> list[str]:
         parts = [str(d.get(k) or "").strip() for k in ("before", "after", "compare", "question")]
-        if not all(parts):
-            raise ValueError("四项都要有")
-        if len(parts[2]) > 160 or any(len(x) > 80 for x in (parts[0], parts[1], parts[3])):
-            raise ValueError("太长了")
-        if not parts[3].endswith(("？", "?")):
-            raise ValueError("question 要以问号结尾")
-        if _leaks(" ".join(parts), tests):
-            raise ValueError("不能出现测试数据")
+        if not any(parts):
+            raise ValueError("模型没有返回总结正文")
         return parts
 
     user = (("【题目】\n" + pdftext.for_llm(llm.strip_identity(statement, *who))[:1500] + "\n\n" if statement else "")
@@ -64,7 +56,7 @@ def _compare_llm(before: list[str], after: list[str], tests: list[dict], course:
             + "【原来的代码】\n" + llm.strip_identity("\n".join(before), *who) +
             "\n\n【通过的代码】\n" + llm.strip_identity("\n".join(after), *who))
     try:
-        return llm.call_json("summary_compare", course_prompt(_SYSTEM, course), user, validate, retries=1, max_tokens=400)
+        return llm.call_json("summary_compare", course_prompt(_SYSTEM, course), user, validate, retries=0, max_tokens=None)
     except llm.LLMUnavailable:
         return None
 
@@ -191,11 +183,9 @@ def reflect_template(facts: ReflectFacts | None) -> str:
 
 
 def reflect_reply(facts: ReflectFacts | None, text: str, tests: list[dict], course: str, statement: str = "",
-                  recent: str = "", who: tuple[str, str] = ("", ""), check=None) -> tuple[str, str]:
-    """回顾的回复由模型生成；校验失败不冒充成功的教学回复。
+                  recent: str = "", who: tuple[str, str] = ("", "")) -> tuple[str, str]:
+    """回顾的回复由模型生成，不按措辞、代码或教学阶段退回答复。
     statement：题面；recent：最近的对话（含通过后的总结）；who：(学号, 姓名)，发出去之前去掉。"""
-    from .validate import _leaks
-
     if facts is None:
         raise llm.LLMUnavailable("回顾证据不可用")
 
@@ -203,10 +193,6 @@ def reflect_reply(facts: ReflectFacts | None, text: str, tests: list[dict], cour
         out = str(d.get("reply") or "").strip()
         if not out:
             raise ValueError("reply 是空的")
-        if "```" in out or _leaks(out, tests):
-            raise ValueError("不能贴代码、不能出现测试数据")
-        if check is not None and (problems := check(out)):
-            raise ValueError("；".join(problems))
         return out
 
     user = (("【题目】\n" + pdftext.for_llm(llm.strip_identity(statement, *who))[:1200] + "\n" if statement else "")
@@ -215,7 +201,7 @@ def reflect_reply(facts: ReflectFacts | None, text: str, tests: list[dict], cour
             + (f"\n【最近的对话】\n{recent}" if recent else "")
             + "\n【他的回答】\n" + llm.strip_identity(text, *who))
     return llm.call_json("reflect_reply", course_prompt(_REFLECT_SYSTEM, course), user, validate,
-                         retries=1, max_tokens=None), "llm"
+                         retries=0, max_tokens=None, content_field="reply"), "llm"
 
 
 def drop_reflection(msg: m.ChatMessage) -> None:
