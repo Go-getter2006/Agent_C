@@ -118,6 +118,21 @@ def test_error_review_passes_exact_evidence_and_reuses_pending_without_new_gener
             review.request_error(s, "2500000003", label.id, "C")
 
 
+def test_equal_timestamps_keep_latest_submission_evidence_and_recurrence(demo):
+    with db.session_scope() as s:
+        sid, now = demo["server_id"], db.now()
+        for i, verdict in enumerate(["WA", "AC", "WA"]):
+            s.add(m.Submission(server_id=sid, submission_id=980000+i, user_id=UID, problem_id=406,
+                               submit_time=now, judgement=verdict))
+            if verdict != "AC":
+                s.add(m.SubmissionLabel(server_id=sid, submission_id=980000+i, error_code="LP01",
+                    skill_code="C05.04.03", confidence=.95, role="primary", is_current=True))
+        s.flush()
+        row = next(r for r in progress.error_block(progress.Snapshot(s, UID)) if r["_code"] == "LP01")
+        assert row["status"] == "改正后又出现"
+        assert s.get(m.SubmissionLabel, row["action"]["labelId"]).submission_id == 980002
+
+
 def test_error_review_endpoint_creates_missing_exact_skill_item_only_on_request(demo, monkeypatch):
     with db.session_scope() as s:
         label = s.scalars(select(m.SubmissionLabel).join(m.Submission,

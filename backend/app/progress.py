@@ -145,7 +145,7 @@ def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[
             (m.Submission.submission_id == m.SubmissionLabel.submission_id)).where(
                 m.Submission.user_id == snap.user_id, m.SubmissionLabel.is_current.is_(True))):
         labels_by_sub[lab.server_id, lab.submission_id].append(lab)
-    occurrences: dict[str, list[tuple[dt.datetime, tuple[int, int], bool]]] = {}
+    occurrences: dict[str, list[tuple[dt.datetime, tuple[int, int], bool, int]]] = {}
     for key, subs in snap.subs.items():
         coded: list[tuple[m.Submission, set[str] | None]] = []
         for sub in subs:
@@ -167,7 +167,7 @@ def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[
                     code.startswith("CE") and sub.judgement == "CE" and
                     later.judgement in ("WA", "PE", "RE", "TLE", "MLE", "OLE"))
                     for later, _codes in coded[i + 1:])
-                occurrences.setdefault(code, []).append((sub.submit_time, key, fixed))
+                occurrences.setdefault(code, []).append((sub.submit_time, key, fixed, sub.submission_id))
     from .portrait import category
 
     reviews = [r for r in snap.s.scalars(select(m.ReviewItem).where(
@@ -177,7 +177,7 @@ def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[
             (r.origin_server_id, r.origin_problem_id) in snap.info)]
     rows = []
     for code, occ in occurrences.items():
-        occ.sort()
+        occ.sort(key=lambda o: (o[0], o[3], o[1]))
         recent = [o for o in occ if o[0] >= since]
         if not recent:
             continue
@@ -188,9 +188,7 @@ def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[
             status = "改正后又出现"
         else:
             status = "还没解决"
-        last_sub = next((sub for sub in reversed(snap.subs[last[1]])
-                         if sub.submit_time == last[0] and any(lab.error_code == code and lab.confidence >= .5
-                             for lab in labels_by_sub[sub.server_id, sub.submission_id])), None)
+        last_sub = next((sub for sub in snap.subs[last[1]] if sub.submission_id == last[3]), None)
         matched = sorted((lab for lab in labels_by_sub[last[1][0], last_sub.submission_id]
                           if lab.error_code == code and lab.confidence >= .5 and lab.skill_code in SKILLS
                           and course_of(lab.skill_code) == snap.course),
