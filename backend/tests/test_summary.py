@@ -119,6 +119,12 @@ def test_tutor_sees_everything_but_student_never_sees_tests(demo):
     try:
         with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
             workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
+        prompt = next(x for x in seen if "【这次的任务】" in x)
+        assert "【题目】" in prompt and "【共用测试点】" in prompt and "这道题他每次的提交" in prompt
+        assert UID not in prompt and "林晓" not in prompt
+        with db.session_scope() as s:
+            assert all("试试这组输入" not in workflow.message_text(msg) for msg in s.scalars(
+                select(m.ChatMessage).where(m.ChatMessage.user_id == UID, m.ChatMessage.role == "agent")))
     finally:
         llm.set_backend(None)
 
