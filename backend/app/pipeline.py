@@ -81,7 +81,7 @@ def process_submission(s: Session, server_id: int, submission_id: int, now=None)
 
 def local_task(server_id: int, kind: str, target_id: int) -> None:
     """主循环里的本地任务。"""
-    with db.session_scope() as s:
+    with db.session_scope() as s, db.releasing(s):
         if kind == "post_process":
             process_submission(s, server_id, target_id)
         elif kind == "label_problem":

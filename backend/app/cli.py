@@ -15,6 +15,22 @@ from . import models as m
 cli = typer.Typer(add_completion=False, help="程序设计智能体：后台命令")
 
 
+@cli.command("llm-jobs")
+def llm_jobs() -> None:
+    """只读列出后台题目模型任务的当前退避/验证状态，不调用模型。"""
+    with db.session_scope() as s:
+        rows = s.scalars(select(m.SyncState).where(m.SyncState.key.like("llmjob:%"))
+                         .order_by(m.SyncState.server_id, m.SyncState.key)).all()
+        jobs = []
+        for row in rows:
+            _, purpose, target = row.key.split(":", 2)
+            state = json.loads(row.value)
+            jobs.append({"server": row.server_id, "purpose": purpose, "problem": int(target),
+                         **{key: state.get(key) for key in ("status", "attempts", "error", "nextTryAt")},
+                         "updatedAt": row.updated_at.isoformat()})
+        typer.echo(json.dumps({"scope": "current_background_jobs", "jobs": jobs}, ensure_ascii=False, indent=2))
+
+
 @cli.command("llm-usage")
 def llm_usage(day: str = typer.Argument("", help="北京时间，YYYY-MM-DD，默认今天"),
               purpose: str = typer.Option("", help="只查一个用途，例如 plan_steps，并输出失败原因")) -> None:
