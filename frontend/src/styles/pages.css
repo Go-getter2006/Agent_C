@@ -2867,7 +2867,7 @@
   width: clamp(365px, 35vw, 605px);
   overflow: hidden;
 }
-.textbook-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.textbook-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--work-side); }
 .textbook-head {
   flex: none;
   display: flex;
@@ -2876,7 +2876,7 @@
   min-height: 59px;
   padding: var(--sp-12) var(--sp-16);
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--work-side);
 }
 .textbook-head h2 {
   display: flex;
@@ -2885,7 +2885,7 @@
   margin: 0;
   font: 500 var(--fs-18)/1.2 var(--font-display);
 }
-.textbook-head h2 svg { color: var(--brand); }
+.textbook-head h2 svg { color: var(--work-side-ink); }
 .textbook-scroll {
   flex: 1;
   min-height: 0;
@@ -2923,9 +2923,10 @@
 .textbook-contents summary { font-weight: 650; list-style: none; }
 .textbook-contents summary::-webkit-details-marker { display: none; }
 .textbook-contents summary svg { flex: none; transform: rotate(-90deg); color: var(--ink-3); }
-.textbook-contents details[open] > summary svg { transform: rotate(0); color: var(--brand); }
-.textbook-contents summary:hover, .textbook-leaf:hover { background: var(--surface-3); }
-.textbook-contents details[open] > summary { color: var(--solid); }
+.textbook-contents details[open] > summary svg { transform: rotate(0); color: var(--work-side-ink); }
+.textbook-contents summary:hover, .textbook-leaf:hover { background: var(--work-side-active); }
+.textbook-contents details[open] > summary { color: var(--work-side-ink); }
+.textbook-contents .textbook-contents details[open] > summary { background: var(--work-side-active); }
 .textbook-leaf { padding-inline-start: var(--sp-12); }
 .textbook-intro {
   width: auto;
@@ -2977,10 +2978,10 @@
   align-items: center;
   gap: var(--sp-6);
   padding: var(--sp-6) var(--sp-8);
-  border: 1px solid var(--accent-line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
-  background: var(--accent-bg);
-  color: var(--solid);
+  background: var(--work-side-active);
+  color: var(--work-side-ink);
   font-size: var(--fs-13);
   cursor: pointer;
 }

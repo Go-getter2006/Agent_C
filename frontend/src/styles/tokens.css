@@ -7,21 +7,27 @@
 :root {
   color-scheme: light;
 
-  /* 底色和表面（C 语言：暖色的纸） */
-  --bg: #ffffff;            /* 页面和内容区域统一白底 */
-  --surface: #ffffff;       /* 全站卡片、对话区统一白底 */
-  --surface-2: #ffffff;     /* 次级区域、表头、代码块标题条 */
-  --surface-3: #ffffff;     /* 聊天气泡不再使用米黄色 */
-  --row-hover: #f6f7f8;
-  --dot: rgba(60, 48, 30, 0.07);   /* 页面底色上的点阵，像方格本 */
-  --sidebar: #ebe4d6;       /* 侧边栏：比页面深一档的纸 */
-  --sidebar-2: #e2d9c9;     /* 悬停 */
-  --sidebar-3: #ddd3c2;     /* 头像 */
-  --sidebar-line: #ddd3c2;  /* 右边线、底部分隔线 */
+  /* 轻层次表面：白色用于正文和卡片，浅色区分背景、列表、气泡。 */
+  --bg: #f3f5f7;
+  --surface: #ffffff;
+  --surface-2: #f5f6f8;     /* 表头、代码块标题条 */
+  --surface-3: #f1f3f5;     /* 普通悬停与内嵌区域 */
+  --row-hover: #f6f2ee;
+  --dot: transparent;
+  --work-list: #f3f1ef;     /* C 语言左列表：浅暖灰 */
+  --work-side: #f4f8f6;     /* 两课程右栏：浅青灰 */
+  --work-side-active: #e1eee8;
+  --work-side-ink: #416f66;
+  --chat-bubble: #f5ece5;   /* 学生消息呼应课程主题，避开黄色 */
+  --current-bg: #fcf3ed;
+  --sidebar: #ebe7e2;
+  --sidebar-2: #f4efea;
+  --sidebar-3: #e5ded6;
+  --sidebar-line: #dfe2e6;
   --sidebar-text: #4a4237;  /* 7.8:1 */
   --sidebar-label: #6e6355; /* 分组小标题 4.6:1 */
   --sidebar-ink: #1f1d18;   /* 名称、悬停的字 */
-  --sidebar-ring: #e1d8c9;  /* 选中项（卡片色）的描边 */
+  --sidebar-ring: #dfe2e6;  /* 选中项（卡片色）的描边 */
   /* 实心按钮和色块（主要按钮、选中的切换按钮、发送、登录页的课程开关、流程图的标题和序号、小题标签）：
      柔和的课程色，不用黑色。C 语言陶土色，白字 7.4:1 */
   --solid: #7f4630;
@@ -40,9 +46,9 @@
   --on-dark: #ffffff;
 
   /* 线 */
-  --line: #e6dfd3;
-  --line-strong: #d5cbbc;
-  --field: #c6baa8;
+  --line: #dfe2e6;
+  --line-strong: #c9cfd6;
+  --field: #c9cfd6;
 
   /* 品牌和强调：标志、当前位置、少量图标。黄色只用在代码里被指出的那一行 */
   --brand: #b9431a;
@@ -152,20 +158,22 @@
 
 /* 数据结构：冷色的纸。只换底色、文字、线、侧边栏和强调色；语义色、掌握档位、图表颜色两门课一样 */
 :root[data-course="D"] {
-  --bg: #ffffff;
+  --bg: #f2f5f9;
   --surface: #ffffff;
-  --surface-2: #ffffff;
-  --surface-3: #ffffff;
-  --row-hover: #f8fafd;
-  --dot: rgba(30, 60, 110, 0.075);
-  --sidebar: #e1e8f1;       /* 侧边栏：比页面深一档的冷色纸 */
-  --sidebar-2: #d6dfea;
-  --sidebar-3: #cfd8e4;
-  --sidebar-line: #cfd8e4;
+  --surface-2: #f4f6fa;
+  --surface-3: #ecf1f7;
+  --row-hover: #eaf0f8;
+  --work-list: #eef2f7;
+  --chat-bubble: #eaf0fa;
+  --current-bg: #e6edf8;
+  --sidebar: #e5ebf3;
+  --sidebar-2: #e6edf8;
+  --sidebar-3: #d9e3ef;
+  --sidebar-line: #dce2eb;
   --sidebar-text: #3a465d;  /* 7.7:1 */
   --sidebar-label: #56637c; /* 4.9:1 */
   --sidebar-ink: #121c31;
-  --sidebar-ring: #d3dce8;
+  --sidebar-ring: #dce2eb;
   --solid: #3a5679;         /* 石板蓝，白字 7.5:1 */
   --solid-hover: #2e4664;
   --solid-disabled: #8596ad;
@@ -179,9 +187,9 @@
   --ink-disabled: #66728a;
   --lineno: #5f6b83;
 
-  --line: #dce3ec;
-  --line-strong: #c9d2df;
-  --field: #bcc6d5;
+  --line: #dce2eb;
+  --line-strong: #c2cddd;
+  --field: #c2cddd;
 
   --brand: #2160c4;
   --on-brand: #f8fbff;
