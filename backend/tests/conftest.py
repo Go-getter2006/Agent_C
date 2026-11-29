@@ -226,3 +226,18 @@ def demo(tmp_path_factory, tmp_path):
         info = _SEEDED["info"]
     yield info
     engine.dispose()
+
+
+@pytest.fixture()
+def offline_chat_model(monkeypatch):
+    """Policy tests explicitly use offline demonstration answers; model/error tests exercise production."""
+    from app import llm
+    from app.chat import workflow
+    from app.demo.replies import produce
+    original = workflow._produce
+    def fake(s, ctx, *args, **kwargs):
+        if llm.available() or ctx.knowledge:
+            return original(s, ctx, *args, **kwargs)
+        return produce(s, ctx, *args, **kwargs)
+    monkeypatch.setattr(workflow, "_produce", fake)
+    return original

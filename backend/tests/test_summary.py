@@ -1,6 +1,8 @@
 """每次提交改了什么、通过后的总结（怎么改对的；大改时对比两种做法、问他为什么换）、大模型拿到的完整情况。"""
 from __future__ import annotations
 
+import pytest
+
 import datetime as dt
 import json
 
@@ -13,6 +15,9 @@ from app.chat import summary, workflow
 from app.web.app import create_app
 
 UID = "2500000001"
+
+
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
 
 
 def _fixed_problem(s):
@@ -105,21 +110,21 @@ def test_tutor_sees_everything_but_student_never_sees_tests(demo):
         with db.session_scope() as s:
             tc = s.scalars(select(m.Testcase).where(m.Testcase.server_id == sid, m.Testcase.problem_id == 406)).first()
             leaked = tc.input_bytes.decode("utf-8").strip()
-        return json.dumps({"before": f"试试这组输入：{leaked}", "quote": None, "code": None, "after": ""},
+        return json.dumps({"before": f"试试这组输入：{leaked}", "quote": None, "code": None, "after": "", "issues": ["boundary"]},
                           ensure_ascii=False), 200, 60
 
     with db.session_scope() as s:
         workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
     llm.set_backend(backend)
     try:
-        with db.session_scope() as s:
-            out = workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
-            step = s.scalars(select(m.ChatStep).order_by(m.ChatStep.id.desc())).first()
-            assert step.reply_source == "template"                       # 泄露的回复没有用
-            assert "试试这组输入" not in workflow.message_text(out[1])
+        with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
+            workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
         prompt = next(x for x in seen if "【这次的任务】" in x)
         assert "【题目】" in prompt and "【共用测试点】" in prompt and "这道题他每次的提交" in prompt
         assert UID not in prompt and "林晓" not in prompt
+        with db.session_scope() as s:
+            assert all("试试这组输入" not in workflow.message_text(msg) for msg in s.scalars(
+                select(m.ChatMessage).where(m.ChatMessage.user_id == UID, m.ChatMessage.role == "agent")))
     finally:
         llm.set_backend(None)
 
@@ -163,6 +168,8 @@ def test_reflection_gets_a_reply_and_is_assessed(demo, monkeypatch):
 
     def backend(messages, json_mode, max_tokens, temperature):
         seen.append(messages[1]["content"])
+        if "【学生这条消息】" in messages[1]["content"]:
+            return json.dumps({"before": "不客气，有问题再接着问。"}, ensure_ascii=False), 30, 10
         if "【他的回答】" in messages[1]["content"]:
             return json.dumps({"reply": "说得对，关键就是循环的边界：下标从 0 到 n-1。"}, ensure_ascii=False), 50, 20
         return json.dumps({"level": 2, "evidence": ["没注意数组下标是从 0 开始的"], "misconception": "",
@@ -192,7 +199,7 @@ def test_reflection_gets_a_reply_and_is_assessed(demo, monkeypatch):
         llm.set_backend(None)
 
 
-def test_reflection_without_llm_uses_a_template(demo):
+def test_offline_policy_fixture_keeps_reflection_separate_from_followup(demo):
     with db.session_scope() as s:
         sub, now = _reflect_setup(s)
         out = workflow.handle(s, UID, (sub.server_id, sub.problem_id), "边界没处理好", now=now + dt.timedelta(minutes=1))

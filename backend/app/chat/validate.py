@@ -1,4 +1,4 @@
-"""第 7 步的校验（附件一 5.7）。由程序检查；不通过就重写一次，再不通过用固定模板。"""
+"""回复的证据、引用及教学边界校验；由同一网关反馈重写，失败不生成假答复。"""
 from __future__ import annotations
 
 import re
@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from .. import config
 from ..taxonomy import HELP_ORDER
-from .text import C_WORDS, EMOJI, code_line_count, identifiers, squash, visible_chars
+from .text import C_WORDS, EMOJI, code_line_count, identifiers, squash
 
 
 @dataclass
@@ -105,10 +105,11 @@ def check(draft: Draft, *, help_level: str, reveal_level: str, kind: str, source
             for g in m.groups():
                 if g and not (1 <= int(g) <= n_source):
                     problems.append(f"提到了不存在的第 {g} 行")
-        known = identifiers(source) | identifiers(draft.code or "") | C_WORDS
-        for span in _BACKTICK.findall(text):
-            if re.fullmatch(r"[A-Za-z_]\w*", span) and span not in known:
-                problems.append(f"提到了代码里没有的名字 {span}")
+        if kind != "concept":
+            known = identifiers(source) | identifiers(draft.code or "") | C_WORDS
+            for span in _BACKTICK.findall(text):
+                if re.fullmatch(r"[A-Za-z_]\w*", span) and span not in known:
+                    problems.append(f"提到了代码里没有的名字 {span}")
     if draft.quote is not None:
         a, b, marks = draft.quote
         if not source or not (1 <= a <= b <= n_source):
@@ -133,10 +134,7 @@ def check(draft: Draft, *, help_level: str, reveal_level: str, kind: str, source
         if kind in ("help", "locate", "stuck") and HELP_ORDER.get(help_level, -1) <= 0:
             problems.append("提到了代码却没有附代码块")
 
-    # 7 长度：一般不超过 150 字（代码块不计），概念讲解不超过 300 字
-    limit_chars = config.CHAT["concept_max_chars"] if kind == "concept" else config.CHAT["reply_max_chars"]
-    if not knowledge and kind != "retro" and visible_chars(text) > limit_chars:
-        problems.append(f"太长了，最多 {limit_chars} 字")
+    # 正文长短由教学任务提示控制，不因超出建议字数丢弃已经有效的解释。
     if not text and not (knowledge and draft.code):
         problems.append("回复是空的")
 

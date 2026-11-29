@@ -621,7 +621,7 @@ class ChatStep(Base):
     reveal_level: Mapped[str] = mapped_column(String(2), default="甲")
     # 7 生成与校验
     reply: Mapped[dict] = mapped_column(JSON, default=dict)
-    reply_source: Mapped[str] = mapped_column(String(8), default="")  # llm / template
+    reply_source: Mapped[str] = mapped_column(String(8), default="")  # llm / state；template 为旧版教学兜底，demo 仅为演示数据
     check_result: Mapped[dict] = mapped_column(JSON, default=dict)
     retries: Mapped[int] = mapped_column(Integer, default=0)
     # 8 收尾

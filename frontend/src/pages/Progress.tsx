@@ -33,7 +33,7 @@ export default function Progress() {
   const assigned = new Set(p?.errors.flatMap(e => [e.last.key, ...(e.action?.reviewId ? [`review:${e.action.reviewId}`] : [])]) ?? []);
   const other = p?.next.filter(item => !assigned.has(actionKey(item))) ?? [];
   return <StudentShell><main className="page"><div className="page-inner">
-    <div className="page-head"><div><h1>我的学情</h1><p className="page-sub">{me?.courseName}</p></div><Link to="/submissions" className="btn" onClick={() => void api.event("open_records", "progress")}><History size={16} aria-hidden="true" />全部提交记录</Link></div>
+    <div className="page-head"><div><h1>我的学情</h1><p className="page-sub">{me?.courseName}</p></div><Link to="/submissions" className="btn btn-primary" onClick={() => void api.event("open_records", "progress")}><History size={16} aria-hidden="true" />全部提交记录</Link></div>
     {progress.loading && !p && <div className="card card-body"><Loading what="正在整理学情" /></div>}
     {progress.error && <Problem message={progress.error} onRetry={progress.reload} />}
     {p && <div className="stack">

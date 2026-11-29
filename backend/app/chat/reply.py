@@ -1,27 +1,25 @@
 """第 7 步的生成：按证据和策略写回复。
 
 有大模型时由大模型写。它能看到没通过的测试点的输入、期望输出和他程序的实际输出（用来判断错在哪、
-构造一个不一样的小例子），但被要求绝不原样说给学生；回复校验（validate._leaks）会再拦一道，漏了就重写或退回模板。
-作业引导有固定模板。知识问答直接使用大模型的答复。
+构造一个不一样的小例子），但被要求绝不原样说给学生；回复校验（validate._leaks）会再拦一道，漏了就反馈具体原因重写，不用固定模板冒充答复。
+作业引导与知识问答都使用大模型答复；状态提示不代替教学解释。
 """
 from __future__ import annotations
 
 import re
 from itertools import groupby
+from typing import Callable
 
 from .. import llm
 from ..taxonomy import HELP_ORDER, course_prompt
-from . import hints
 from .context import Ctx
 from .policy import Decision
 from .text import dedent, quote_range
-from .text import definition_subject
 from .validate import Draft
 from .. import textbook
 from . import prompt_context, teaching
 
 HELP_ACTIONS = ["think", "hint", "tell"]
-BLANK = "______"
 _CODE_FENCE = re.compile(r"^```[ \t]*(?:[\w+.-]+)?[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
 
 
@@ -30,7 +28,7 @@ def default_quote(ctx: Ctx) -> tuple[int, int, list[int]] | None:
     """先标出问题行；生成展示块时统一补齐上下文。"""
     if not ctx.lines or not ctx.diag_line or not 1 <= ctx.diag_line <= len(ctx.lines):
         return None
-    # to_blocks 统一补上下文，避免模板和模型各自扩一次。
+    # to_blocks 统一补上下文，避免重复扩展。
     return ctx.diag_line, ctx.diag_line, [ctx.diag_line]
 
 
@@ -93,189 +91,25 @@ def restore_knowledge_code(blocks: list[dict]) -> list[dict]:
     return out
 
 
-# ------------------------------------------------------------ 示例代码（H3，用他自己的变量名）
-def example_for(ctx: Ctx) -> Draft | None:
-    """卡住那一块的示例代码，3~8 行，不给整题。这里只覆盖最常见的几种；其余靠大模型，或退成讲清楚改法。"""
-    n = ctx.names()
-    var, arr, cnt, i = n["var"], n["arr"] or "a", n["n"] or "n", n["i"] or "i"
-    if ctx.root_skill == "C06.03.02":
-        direction = n["direction"] or "max"
-        what, op = ("最大的", ">") if direction == "max" else ("最小的", "<")
-        var = var or direction
-        code = (f"{n['type']} {var} = {arr}[0];\n"
-                f"for ({i} = 1; {i} < {cnt}; {i}++)\n"
-                f"    if ({arr}[{i}] {op} {var}) {var} = {arr}[{i}];")
-        return Draft(before=f"你已经把数据读进 `{arr}` 里了，接下来这样找{what}：", code=code, key_line=1,
-                     after=f"`{var}` 先等于第一个数，再逐个比较。用它换掉你原来的那几行，输出的部分你自己接上。")
-    if ctx.root_error in ("TY02", "IO02") and var:
-        code = f"long long {var} = {n['init'] or 0};\nprintf(\"%lld\\n\", {var});"
-        return Draft(before="结果会超出 `int` 的范围，要换成更大的类型，输出的写法也要跟着换：", code=code, key_line=1,
-                     after="照这两行改你代码里对应的地方，中间的计算不用动。")
-    if ctx.root_error == "TY01" and ctx.diag_line:
-        m = re.search(r"([A-Za-z_]\w*)\s*/\s*([A-Za-z_]\w*)", ctx.lines[ctx.diag_line - 1])
-        if m:
-            code = f"double avg = (double){m.group(1)} / {m.group(2)};"
-            return Draft(before="两个整数相除会丢掉小数。先把其中一个转成 double：", code=code, key_line=1,
-                         after="照这个写法改你的那一行，变量名用你自己的。")
-    return None
-
-
-# ------------------------------------------------------------ 固定模板
-def template(ctx: Ctx, decision: Decision, flow: str, text: str = "", prior=None, prior_ref: str = "") -> Draft:
-    """flow：policy 的 kind，或卡点流程里的具体一步（example / recall / blank / recalled / reveal_line / stubborn / explain）。"""
-    hint = ctx.hint()
-    quote = default_quote(ctx)
-    names = ctx.names()
-
-    if flow == "ack":
-        return Draft(before="好，你先想。想到什么，或者卡住了，随时接着说。", actions=["hint", "tell"])
-    if flow == "other":
-        return Draft(before="这个我帮不上忙。学习上的问题可以接着问，比如哪道题卡住了、哪个概念没弄清。")
-    if flow == "concept":
-        if definition_subject(text) in ("函数", "C语言函数", "C 语言函数", "function"):
-            return Draft(before="函数是一段有名字、用来完成特定任务的代码。调用时可以传入参数，函数可以返回结果。"
-                                "例如，`int square(int x) { return x * x; }` 定义了求平方的函数，`square(3)` 得到 9。")
-        for pattern, note in hints.CONCEPT_NOTES:
-            if re.search(pattern, text):
-                return Draft(before=note)
-        return Draft(before="这个概念我现在讲不了，讲解功能暂时用不了。可以换一个和你的代码有关的具体问题问我。")
-    if flow == "task":
-        brief = ctx.problem.brief if ctx.problem else ""
-        return Draft(before=(f"这题要做的是：{brief}。" if brief else "") +
-                     "具体的输入输出格式以题面为准。哪一句没看懂，把那句话发过来。")
-    if flow == "ask_which":
-        if ctx.candidates:
-            refs = "和".join(c.ref for c in ctx.candidates[:2])
-            return Draft(before=f"你最近有 {len(ctx.candidates)} 道题没通过：{refs}，问的是哪一道？")
-        if ctx.problem is not None and ctx.submission is None:
-            return Draft(before="这道题你还没有提交过。先在 XDOJ 上交一次，或者把代码贴过来，我再帮你看。")
-        if ctx.knowledge:
-            return Draft(before="要结合作业题问的话，打开输入框上方的“结合当前题”，或者到“作业引导”里打开那道题；"
-                                "也可以直接把代码贴过来。")
-        return Draft(before="你问的是哪一道题？在题目列表里选一道，或者把代码贴过来。")
-    if flow == "passed":
-        return Draft(before="这道题你已经通过了。还有哪里想弄清楚，可以直接问。")
-    if flow == "pending":
-        return Draft(before="这次提交的详细结果还在取，稍等几秒再问一次。")
-    if flow == "affirm":
-        if "懂" in text or "明白" in text or "过了" in text or "会了" in text:
-            return Draft(before="好。改完再交一次，有新的问题随时接着说。")
-        return Draft(before="对，就是这个原因。你来改这一处，改完再交一次看看。")
-    if flow == "diagnose":
-        kinds, body, chart = teaching.first_hint(ctx)
-        head = _diagnosis_heading(kinds)
-        return Draft(before=head, after=body, flow_steps=chart, flow_gap=1 if chart else None, actions=HELP_ACTIONS)
-    if flow == "diagnose_where":
-        if quote and ctx.diag_confidence >= 0.5:
-            return Draft(before=f"先核对高亮的第 {ctx.diag_line} 行及它前后的处理。", quote=quote,
-                         after="用上一轮讨论的那类情况走一遍，看看从哪一步开始和预期不一致？", actions=HELP_ACTIONS)
-        return Draft(before="目前还不能确定具体行号。用一个公开样例跟踪变量，先找值最早偏离预期的那一步。",
-                     actions=HELP_ACTIONS)
-    if flow == "locate":
-        if ctx.situation:
-            return Draft(before=f"我还不能确定问题出在哪。没过的是{ctx.situation}的情况，这种情况下你的程序打算怎么处理？",
-                         actions=HELP_ACTIONS)
-        return Draft(before="我还不能确定问题出在哪。没过的那一组和通过的有什么不同，你有想法吗？比如数据很少、很多，或者有负数。",
-                     actions=HELP_ACTIONS)
-
-    if flow == "help":
-        level = decision.help_level
-        if level == "H0":
-            return Draft(before="看你这几行：" if quote else "", quote=quote, after=ctx.fill(hint.ask), actions=HELP_ACTIONS)
-        if level == "H1":
-            return Draft(before="看你这几行：" if quote and not ctx_located(ctx) else "",
-                         quote=None if ctx_located(ctx) else quote, after=ctx.fill(hint.where), actions=HELP_ACTIONS)
-        body = explain(ctx, hint, decision.reveal_level == "乙")
-        if re.search(r"没关系|不影响|没问题|没事", text):
-            body = "有关系。" + body
-        return Draft(before="", quote=None if ctx_located(ctx) else quote, after=body, actions=HELP_ACTIONS)
-
-    # ---- 卡点流程（5.6）
-    if flow == "example":
-        ex = example_for(ctx)
-        if ex is not None:
-            return ex
-        body = explain(ctx, hint, True)
-        tail = f"照这个思路改第 {ctx.diag_line} 行，改完再交一次。" if ctx.diag_line else "照这个思路改一下，改完再交一次。"
-        return Draft(before="这一处我直接说。", quote=None if ctx_located(ctx) else quote, after=f"{body}{tail}")
-    if flow == "recall":
-        if prior_ref:
-            return Draft(before=f"上次{prior_ref}你也卡在这里。还记得当时是怎么解决的吗？先说说思路。")
-        return Draft(before="之前你也在这类地方卡过。还记得当时是怎么解决的吗？先说说思路。")
-    if flow == "blank" and prior is not None and prior.given_code:
-        lines = prior.given_code.split("\n")
-        k = min(max(prior.key_line or 1, 1), len(lines))
-        indent = lines[k - 1][:len(lines[k - 1]) - len(lines[k - 1].lstrip())]
-        lines[k - 1] = indent + BLANK
-        tail = "空着的那一行，换成这道题的变量该怎么写？"
-        if names["arr"] and names["n"]:
-            tail = f"这题的数组是 `{names['arr']}`、个数是 `{names['n']}`。" + tail
-        return Draft(before="这是上次那段：", code="\n".join(lines), code_caption="上次给你的那段", code_is_old=True,
-                     code_mark=[k], after=tail)
-    if flow == "blank":  # 上次没有留下代码：直接讲原理
-        return Draft(before="那我再讲一遍。", after=explain(ctx, hint, True))
-    if flow == "recalled":
-        return Draft(before="对，就是这个思路。你自己写写看，写完交一次。")
-    if flow == "reveal_line" and prior is not None and prior.given_code:
-        lines = prior.given_code.split("\n")
-        k = min(max(prior.key_line or 1, 1), len(lines))
-        return Draft(before="那一行是这样写的：", code=lines[k - 1].strip(), code_caption="上次给你的那段", code_is_old=True,
-                     after="把变量名换成这道题的，写进你的代码里，再交一次。")
-    if flow == "stubborn":
-        ex = example_for(ctx)
-        code = ex.code if ex is not None else (prior.given_code if prior is not None and prior.given_code else None)
-        if code:
-            return Draft(before="这个点已经卡过几次了，这次先看一个完整的小例子：", code=code, key_line=1,
-                         after="试着用自己的话说说，这一处为什么要这样改。")
-        return Draft(before="这个点已经卡过几次了。" + ctx.fill(hint.why), after="建议找老师当面讲一遍。")
-    if flow == "explain":
-        return Draft(before="先把上面那段照着写进你的代码里，交一次看看。哪一行没看懂，把那一行发给我。")
-    return Draft(before="再把你的想法说具体一点，我接着帮你看。")
-
-
 def ctx_located(ctx: Ctx) -> bool:
     return bool(getattr(ctx, "_located", False))
 
 
-_ALL_FAILED = re.compile(r"全(?:部)?(?:错|失败|没过|没通过|未过|未通过)|都(?:错|失败|没过|没通过|未过|未通过)|一组都[没未]")
-
-
-def all_failed_overview(ctx: Ctx, text: str) -> str:
-    """固定回复只概括已取得的评测证据，不能从主要错误推断每一组都为什么失败。"""
-    if not ctx.has_failure or not _ALL_FAILED.search(text):
-        return ""
-    rows = (ctx.evidence or {}).get("testCases", [])
-    if not rows:
-        return "目前还没有取到逐组评测明细，代码里的一个问题不足以解释所有组为什么失败。"
-    if any(row.get("passed") is True for row in rows):
-        return ""
-    whitespace, content = 0, 0
-    for row in rows:
-        expected, actual = row.get("standardOutput"), row.get("programOutput")
-        if (row.get("resultCode") != "WA" or expected is None or actual is None
-                or row.get("base64") or row.get("outputTruncated") or expected == actual):
-            continue
-        if "".join(expected.split()) == "".join(actual.split()):
-            whitespace += 1
-        else:
-            content += 1
-    notes = []
-    if whitespace:
-        notes.append(f"有 {whitespace} 组的输出只差空格或换行。")
-    if content:
-        notes.append(f"{'另有' if notes else '有'} {content} 组的输出内容也有差异。")
-    if whitespace + content < len(rows):
-        notes.append("其余组的失败原因还需要更多评测细节才能确认。" if notes
-                     else "目前还无法从评测细节确认各组失败的原因。")
-    return "按目前能核对的记录，" + "".join(notes)
-
-
-def explain(ctx: Ctx, hint: hints.Hint, with_example: bool) -> str:
-    """讲原理：有结论句（so）时，例子代替原理句，再接结论；否则原理句后面跟例子。"""
-    why, example, so = ctx.fill(hint.why), ctx.fill(hint.example), ctx.fill(hint.so)
-    if so:
-        return (example if (with_example and example) else why) + so
-    return why + (example if with_example else "")
+def state_reply(ctx: Ctx, flow: str) -> Draft:
+    """界面状态与操作确认；不用于代替模型解释或分析。"""
+    if flow == "ack":
+        return Draft(before="好，你先想。想到什么，或者卡住了，随时接着说。", actions=["hint", "tell"])
+    if flow == "pending":
+        return Draft(before="这次提交的详细结果还在取，稍等几秒再问一次。")
+    if flow == "passed":
+        return Draft(before="这道题你已经通过了。还有哪里想弄清楚，可以直接问。")
+    if flow == "ask_which":
+        if ctx.candidates:
+            return Draft(before="你问的是哪一道题？在题目列表里选一道，或者把代码贴过来。")
+        if ctx.problem is not None and ctx.submission is None:
+            return Draft(before="这道题你还没有提交过。先在 XDOJ 上交一次，或者把代码贴过来，我再帮你看。")
+        return Draft(before="你问的是哪一道题？在题目列表里选一道，或者把代码贴过来。")
+    raise ValueError("这不是界面状态，需要模型生成回复")
 
 
 # ------------------------------------------------------------ 大模型
@@ -287,7 +121,7 @@ _LEVEL_RULES = {
 }
 _FLOW_RULES = {
     "other": "这条消息和学习无关。一两句回应，引回学习。",
-    "concept": "这是事实、定义、语法或用法问题。先直接给出结论与必要解释，不反问、不让学生猜；可以给最多 2 行的小例子。只有当前题目与这个事实确实相关，才在解答后补一句具体联系；无关时不提当前题目。不超过 300 字。",
+    "concept": "这是事实、定义、语法或用法问题。用最近对话理解‘为什么’‘没明白’指的内容，承接上句解释原因，不把短追问当作新主题。先直接给出结论与必要解释，不反问、不让学生猜；可以给最多 2 行的小例子。只有当前题目与这个事实确实相关，才在解答后补一句具体联系；无关时不提当前题目。",
     "task": "他在问题意。用你自己的话解释题意和输入输出格式，不涉及解法。",
     "affirm": "他答对了或表示懂了。简短肯定，让他自己去改、再交一次。不要夸张的表扬。",
     "locate": "现在还不能确定问题在哪。问一个帮助定位的问题，只说是哪类情况，不给例子。",
@@ -306,6 +140,9 @@ _FLOW_RULES = {
     "recall": "他以前在同一个地方卡过。用给出的那道题的写法提醒他上次在哪里卡过，请他先说思路。不给新代码。",
     "recalled": "他回忆出了思路。肯定，让他自己写，不给代码。",
     "explain": "示例代码已经给过了，他还不明白。针对他的话再解释一下那段代码，不给新代码。",
+    "blank": "示例已给过，接着最近对话解释关键步骤，并留一处让学生自己补。只引用实际给过的示例，不编造之前讲过的内容。",
+    "reveal_line": "学生仍未能补上前面示例的关键一行。承接原示例，说明这一行怎样写以及为什么，再让他用于自己的题目。",
+    "stubborn": "学生多次尝试仍有困难。换一个更小的局部例子拆开解释，避免重复刚才的话；根据其实际回答推进一步。",
 }
 _SYSTEM = """你是大学 C 语言课程的答疑助手，在帮一名学生看他自己的作业。说话像一位认真的助教：平实、简短、直接。
 输出 JSON：{"before":"代码块前面的话","quote":{"from":10,"to":12,"mark":[10]},"code":null,"after":"代码块后面的话","keyLine":null,"issues":[],"steps":[],"gap":null}
@@ -319,7 +156,7 @@ _SYSTEM = """你是大学 C 语言课程的答疑助手，在帮一名学生看�
 2. 提到当前这道题说“这题”；提到别的题必须用给出的“「题目名」（简述）”原样写法，不说题号。
 3. 一般不超过 150 字（代码不计）。
 4. 不出现任何内部用语（编码、级别、学情、标注之类），不用 emoji，不用感叹号堆砌，不说教。
-5. 只做下面“这次的任务”要求的事，不多给。"""
+5. 只做下面“这次的任务”要求的事，不多给。课程知识追问应正常解释，不用“讲解功能用不了”之类的系统状态冒充回答。"""
 
 _KNOWLEDGE_SYSTEM = """你是大学程序设计课程的答疑助手。自然地和学生交流，直接回应当前消息。
 返回一个 JSON 对象，遵循本轮要求。before 放正文，code 可放示例代码，after 可放补充说明。
@@ -341,7 +178,8 @@ def _diagnosis_heading(kinds: list[str]) -> str:
 
 def generate_llm(ctx: Ctx, decision: Decision, flow: str, text: str, history: list[tuple[str, str]],
                  prior_ref: str = "", feedback: str = "", materials: prompt_context.PromptContext | None = None,
-                 book_evidence: dict | None = None, book_directory: textbook.Directory | None = None
+                 book_evidence: dict | None = None, book_directory: textbook.Directory | None = None,
+                 check: Callable[[Draft], list[str]] | None = None
                  ) -> Draft | textbook.Lookup:
     """让大模型直接答复，或选择需要查找的教材小节。"""
     n_lines = len(ctx.lines)
@@ -427,6 +265,8 @@ def generate_llm(ctx: Ctx, decision: Decision, flow: str, text: str, history: li
                     raise ValueError("逻辑问题的流程图需要 3～5 个短节点和高亮节点的下标")
                 draft.flow_steps, draft.flow_gap = [st.strip() for st in steps], gap
             draft.before = "\n".join(p for p in (_diagnosis_heading(kinds), before) if p)
+        if check is not None and (problems := check(draft)):
+            raise ValueError("；".join(problems))
         return draft
 
     task = _FLOW_RULES.get(flow) or _LEVEL_RULES.get(decision.help_level, "")

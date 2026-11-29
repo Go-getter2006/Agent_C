@@ -191,22 +191,22 @@ def reflect_template(facts: ReflectFacts | None) -> str:
 
 
 def reflect_reply(facts: ReflectFacts | None, text: str, tests: list[dict], course: str, statement: str = "",
-                  recent: str = "", who: tuple[str, str] = ("", "")) -> tuple[str, str]:
-    """回顾的回复：(文字, llm / template)。大模型不合格或没有时用模板。
+                  recent: str = "", who: tuple[str, str] = ("", ""), check=None) -> tuple[str, str]:
+    """回顾的回复由模型生成；校验失败不冒充成功的教学回复。
     statement：题面；recent：最近的对话（含通过后的总结）；who：(学号, 姓名)，发出去之前去掉。"""
     from .validate import _leaks
 
-    if facts is None or not llm.available():
-        return reflect_template(facts), "template"
+    if facts is None:
+        raise llm.LLMUnavailable("回顾证据不可用")
 
     def validate(d: dict) -> str:
         out = str(d.get("reply") or "").strip()
         if not out:
             raise ValueError("reply 是空的")
-        if len(out) > 120:
-            raise ValueError("太长了")
         if "```" in out or _leaks(out, tests):
             raise ValueError("不能贴代码、不能出现测试数据")
+        if check is not None and (problems := check(out)):
+            raise ValueError("；".join(problems))
         return out
 
     user = (("【题目】\n" + pdftext.for_llm(llm.strip_identity(statement, *who))[:1200] + "\n" if statement else "")
@@ -214,11 +214,8 @@ def reflect_reply(facts: ReflectFacts | None, text: str, tests: list[dict], cour
             + "\n【他最后改的几行】\n" + (llm.strip_identity("\n".join(facts.fix), *who) or "（没有）")
             + (f"\n【最近的对话】\n{recent}" if recent else "")
             + "\n【他的回答】\n" + llm.strip_identity(text, *who))
-    try:
-        return llm.call_json("reflect_reply", course_prompt(_REFLECT_SYSTEM, course), user, validate,
-                             retries=1, max_tokens=200), "llm"
-    except llm.LLMUnavailable:
-        return reflect_template(facts), "template"
+    return llm.call_json("reflect_reply", course_prompt(_REFLECT_SYSTEM, course), user, validate,
+                         retries=1, max_tokens=None), "llm"
 
 
 def drop_reflection(msg: m.ChatMessage) -> None:

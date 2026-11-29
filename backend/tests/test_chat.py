@@ -1,4 +1,4 @@
-"""对话工作流：用演示数据走几条完整的路径。没有配置大模型时走规则和固定模板。"""
+"""对话工作流：用演示数据走几条完整的路径。离线策略测试使用显式演示桩；生成与校验测试走真实调用边界。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -15,6 +15,9 @@ from app.chat.policy import PolicyInput, decide
 from app.chat.validate import Draft
 
 UID = "2500000001"
+
+
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
 
 
 def texts(msg) -> str:
@@ -331,7 +334,7 @@ def test_validate_checks():
     assert any("内部用语" in p for p in problems(Draft(before="这是 TY09 类的错误。")))
     assert any("内部用语" in p for p in problems(Draft(before="根据你的学情，先看初值。")))
     assert any("emoji" in p for p in problems(Draft(before="加油 \U0001F389")))
-    assert any("太长" in p for p in problems(Draft(before="讲" * 151)))
+    assert problems(Draft(before="讲" * 151)) == []  # 建议字数不再作为拒答门槛
     assert problems(Draft(before="讲" * 200), kind="concept", help_level="NA") == []
     assert any("没有附代码块" in p for p in problems(Draft(before="看你这几行，第 3 行有问题吗？")))
     ref = "#include <stdio.h>\nint main()\n{\nint max = a[0];\nfor (i = 1; i < n; i++)\nif (a[i] > max) max = a[i];\nreturn 0;\n}"
@@ -341,7 +344,7 @@ def test_validate_checks():
 
 
 # ------------------------------------------------------------ 有大模型时
-def test_llm_reply_is_validated_and_falls_back(demo):
+def test_llm_invalid_reply_fails_without_a_fabricated_answer(demo):
     sid = demo["server_id"]
     calls = []
 
@@ -359,15 +362,9 @@ def test_llm_reply_is_validated_and_falls_back(demo):
         workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
     llm.set_backend(backend)
     try:
-        with db.session_scope() as s:
-            out = workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
-            st = last_step(s)
-            assert st.analysis_source == "llm" and st.skill_code == "C06.03.02"
-            assert (st.reply_source, st.retries) == ("template", 2) and st.check_result["ok"]
-            assert "TY09" not in texts(out[1]) and "-12" not in texts(out[1])
-            assert "边界条件" in texts(out[1]) and not codes(out[1])
-            sent = json.dumps([c for c in calls], ensure_ascii=False)
-            assert len(calls) == 3 and sent
+        with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
+            workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
+        assert len(calls) == 3  # 分析一次，生成最多两次，不套另一层重试。
     finally:
         llm.set_backend(None)
 
@@ -465,14 +462,12 @@ def test_llm_test_data_leak_is_rejected(demo):
     def backend(messages, json_mode, max_tokens, temperature):
         if "分析" in messages[0]["content"][:20]:
             return json.dumps({"intent": "DEBUG", "hasAttempt": True}), 20, 10
-        return json.dumps({"before": "测试输入是 -12 -7 -30，你照着算。", "code": None}, ensure_ascii=False), 30, 10
+        return json.dumps({"before": "测试输入是 -12 -7 -30 -7 -19 -25，你照着算。", "code": None, "issues": ["boundary"]}, ensure_ascii=False), 30, 10
 
     llm.set_backend(backend)
     try:
-        with db.session_scope() as s:
+        with pytest.raises(llm.LLMUnavailable, match="测试点的原始数据"), db.session_scope() as s:
             workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
-            out = workflow.handle(s, UID, (sid, 406), "为什么错了？")
-            assert "-12 -7 -30" not in texts(out[1])
-            assert last_step(s).reply_source == "template"
+            workflow.handle(s, UID, (sid, 406), "为什么错了？")
     finally:
         llm.set_backend(None)

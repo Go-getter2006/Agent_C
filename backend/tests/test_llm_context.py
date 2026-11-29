@@ -25,6 +25,9 @@ UID = "2500000001"
 NAME = "林晓"
 
 
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
+
+
 def test_removing_identity_comments_preserves_source_line_numbers():
     source='/* 姓名：'+NAME+'\n学号：'+UID+'\n*/\nint main(){return 0;}'
     cleaned=llm.strip_identity(source,UID,NAME)
@@ -143,7 +146,7 @@ def test_reply_and_analysis_read_the_conversation_with_code(demo):
 
 
 @pytest.mark.parametrize("scenario", ["complete", "missing_output", "changed_tests", "leak_old_output",
-                                      "switch_focus", "switch_missing_output", "switch_first_fallback",
+                                      "switch_focus", "switch_missing_output", "switch_first_format",
                                       "switch_luck", "different_input_claim", "switch_named_progress",
                                       "switch_named_wrong_line"])
 def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
@@ -172,8 +175,8 @@ def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
         model_reply = "第 2 次把第 11 行的 || 改成了 &&，所以多过三组。"
     comparison_section = "【已确认的评测事实】"
     reply = (comparison_section, {"reply": model_reply})
-    first_fallback = scenario == "switch_first_fallback"
-    single_reply = (REPLY[0], {"before": ""}) if first_fallback else REPLY
+    first_format = scenario == "switch_first_format"
+    single_reply = (REPLY[0], {"before": "有 3 组的输出只差空格或换行，另有 2 组的输出内容也有差异。" if first_format else "这次尚未通过，先核对输出格式和题目要求。", "code": None, "issues": ["io"]})
     prior_reply = ("回头问了一个问题", {"reply": "第 3 次把条件中的 || 改成了 &&。"})
     initial = _capture(seen, [ANALYZE, reply, single_reply, prior_reply])
 
@@ -227,7 +230,7 @@ def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
                                      result="AC" if passed else "WA", passed=passed))
                     if not passed and not (missing_output and no == 1 and index == 0):
                         output = f"PRIVATE_OUTPUT_{no}_{index}"
-                        if (first_fallback or names_baseline or scenario == "switch_luck") and no == 1 and index >= 2:
+                        if (first_format or names_baseline or scenario == "switch_luck") and no == 1 and index >= 2:
                             output = f"PRIVATE_ EXPECTED_{index}"
                         s.add(m.RunOutput(server_id=sid, run_id=run_id, encoding="utf-8",
                                           program_output_bytes=output.encode("utf-8")))
@@ -249,7 +252,7 @@ def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
                     assert result.status_code == 200, result.text
                     if names_baseline and no == 3:
                         assert "第 3 次把条件中的 || 改成了 &&" in result.text
-                    if first_fallback and no == 1:
+                    if first_format and no == 1:
                         assert "3 组的输出只差空格或换行" in result.text
                         assert "2 组的输出内容也有差异" in result.text
                         assert "PRIVATE_" not in result.text
@@ -304,7 +307,7 @@ def test_compares_same_testcases_across_two_pinned_submissions(demo, scenario):
         rejected = scenario in ("leak_old_output", "switch_luck", "different_input_claim", "switch_named_wrong_line")
         assert ("按两版已确认的评测和改动" if rejected else "输出格式改动") in shown
         assert "有 3 组由未通过变为通过" in shown
-        if scenario in ("switch_luck", "switch_first_fallback"):
+        if scenario in ("switch_luck", "switch_first_format"):
             assert "其中 3 组原来的实际输出与标准输出只差空白字符" in shown
         assert "碰巧" not in shown and "测试数据不一样" not in shown
         assert len(seen[comparison_section]) == (2 if rejected else 1)

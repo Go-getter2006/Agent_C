@@ -60,7 +60,7 @@ KINDS: dict[str, str] = {
 }
 MAX_IDS = 5000   # 开发者全选所有班时也够
 # 导出文件的格式版本：列或 data 里的字段改了就改这个（logs-2：加“栏目”“代码”两列、复习小题全过程、可选提交源码）
-EXPORT_VERSION = "logs-9"
+EXPORT_VERSION = "logs-10"
 MAX_DAYS = 366
 TTL_DAYS = 7
 
@@ -558,7 +558,8 @@ def versions() -> dict:
     from . import config, decisions, diagnosis, helpeffect, stuckstats, portrait, codequality
 
     return {"export": EXPORT_VERSION, "stuck": stuckstats.VERSION, "helpNext": helpeffect.VERSION, "decisions": decisions.VERSION,
-            "prompt": config.PROMPT_VERSION, "portrait": portrait.VERSION, "codePortrait": codequality.VERSION,
+            "prompt": config.PROMPT_VERSION, "chatPrompt": config.CHAT_PROMPT_VERSION,
+            "portrait": portrait.VERSION, "codePortrait": codequality.VERSION,
             "diagnosis": diagnosis.VERSION, "quizProtocol": 2,
             "graph": config.GRAPH_VERSION,
             "reviewSchedule": "evidence-priority-1", "mastery": config.MASTERY_VERSION}

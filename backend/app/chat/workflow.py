@@ -25,7 +25,7 @@ log = logging.getLogger("chat")
 BUTTONS = {"think": "我想自己想想", "hint": "再给点提示", "tell": "直接讲给我"}
 ASK_WHY_TEXT = "这次提交为什么错了？"
 # 这些步骤不调用大模型，一律用固定模板
-TEMPLATE_ONLY = {"ack", "ask_which", "passed", "pending", "blank", "reveal_line", "stubborn"}
+TEMPLATE_ONLY = {"ack", "ask_which", "passed", "pending"}
 # 智能体刚指出问题，学生不同意（“没关系吧”“反正后面会比较”）：当成在回答，按没答对往上帮一级
 _PUSHBACK = re.compile(r"(没关系|不影响|没问题吧|不对吧|不是吧|反正|应该可以|不会错|没错啊|没错吧|有什么问题)")
 
@@ -333,72 +333,47 @@ def _produce(s: Session, ctx: context.Ctx, decision: Decision, flow: str, text: 
 
         said, source = summary.reflect_reply(reflect, text, testcases, ctx.course, statement=ctx.statement,
                                              recent=talk.dialogue(history, ctx.user_id, ctx.user_name),
-                                             who=(ctx.user_id, ctx.user_name))
-        draft = validate.Draft(before=said)
-        problems = run_check(draft)
-        if problems and source == "llm":
-            draft, source = validate.Draft(before=summary.reflect_template(reflect)), "template"
-            problems = run_check(draft)
-        return draft, source, {"ok": not problems, "problems": problems}, 0
+                                             who=(ctx.user_id, ctx.user_name), check=lambda value: run_check(validate.Draft(before=value)))
+        return validate.Draft(before=said), source, {"ok": True, "problems": []}, max(0, llm.last_attempts.get() - 1)
 
-    retries = 0
-    if llm.available() and flow not in TEMPLATE_ONLY:
-        materials = prompt_context.build(s, ctx)
-        testcases.extend(materials.tests)
-        book_directory = textbook.directory(s, ctx.course) if ctx.knowledge and flow == "concept" else None
-        book_available = book_directory is not None
-        book_searched = False
-        book_evidence = {}
-        feedback = ""
-        for attempt in range(2):
-            try:
-                draft = reply.generate_llm(ctx, decision, flow, text, history, prior_ref, feedback, materials,
-                                           book_evidence, book_directory)
-                if isinstance(draft, textbook.Lookup):
-                    book_searched = True
-                    book_evidence = textbook.retrieve(s, ctx.course, text, history, book_directory, draft)
-                    book_directory = None
-                    draft = reply.generate_llm(ctx, decision, flow, text, history, prior_ref, feedback, materials,
-                                               book_evidence)
-            except llm.LLMUnavailable:
-                if ctx.knowledge:
-                    raise
-                break
-            if draft.quote is None and flow == "help" and decision.help_level in ("H0", "H1") \
-                    and not reply.ctx_located(ctx):
-                draft.quote = reply.default_quote(ctx)  # 指出问题时，把他自己的代码贴出来
-            problems = run_check(draft)
-            if not problems:
-                checks = {"ok": True, "problems": []}
-                if ctx.knowledge:
-                    checks["textbookLookup"] = {"available": book_available, "searched": book_searched,
-                                               "candidates": len(book_evidence), "cited": len(draft.textbook_refs)}
-                    if draft.textbook_skip_reason or (book_searched and not book_evidence):
-                        checks["textbookLookup"]["reason"] = draft.textbook_skip_reason or "所选章节没有可定位的段落"
-                return draft, "llm", checks, retries
-            retries = attempt + 1
-            feedback = "；".join(problems)
-        if ctx.knowledge:
-            err = llm.LLMUnavailable("知识问答回复未通过校验")
-            err.invalid = True
-            raise err
-        log.info("回复两次没通过校验，改用固定模板")
+    if flow in TEMPLATE_ONLY:
+        draft = reply.state_reply(ctx, flow)
+        problems = run_check(draft)
+        return draft, "state", {"ok": not problems, "problems": problems}, 0
+
+    materials = prompt_context.build(s, ctx)
+    testcases.extend(materials.tests)
+    book_directory = textbook.directory(s, ctx.course) if ctx.knowledge and flow == "concept" else None
+    book_available = book_directory is not None
+    book_searched = False
+    book_evidence = {}
+
+    def checked(draft: validate.Draft) -> list[str]:
+        if draft.quote is None and flow == "help" and decision.help_level in ("H0", "H1") and not reply.ctx_located(ctx):
+            draft.quote = reply.default_quote(ctx)
+        return run_check(draft)
+
+    draft = reply.generate_llm(ctx, decision, flow, text, history, prior_ref, materials=materials,
+                               book_evidence=book_evidence, book_directory=book_directory, check=checked)
+    if isinstance(draft, textbook.Lookup):
+        book_searched = True
+        book_evidence = textbook.retrieve(s, ctx.course, text, history, book_directory, draft)
+        draft = reply.generate_llm(ctx, decision, flow, text, history, prior_ref, materials=materials,
+                                   book_evidence=book_evidence, check=checked)
+    checks = {"ok": True, "problems": []}
     if ctx.knowledge:
-        raise llm.LLMUnavailable("知识问答需要大模型")
-    draft = reply.template(ctx, decision, flow, text, prior, prior_ref)
-    if flow in ("help", "locate", "diagnose", "example", "reveal_line", "explain"):
-        overview = reply.all_failed_overview(ctx, text)
-        if overview:
-            draft.before = "\n".join(part for part in (overview, draft.before) if part)
-    problems = run_check(draft)
-    return draft, "template", {"ok": not problems, "problems": problems}, retries
+        checks["textbookLookup"] = {"available": book_available, "searched": book_searched,
+                                   "candidates": len(book_evidence), "cited": len(draft.textbook_refs)}
+        if draft.textbook_skip_reason or (book_searched and not book_evidence):
+            checks["textbookLookup"]["reason"] = draft.textbook_skip_reason or "所选章节没有可定位的段落"
+    return draft, "llm", checks, max(0, llm.last_attempts.get() - 1)
 
 
 # ------------------------------------------------------------ 入口
 def handle(s: Session, user_id: str, thread: tuple[int, int] | None, text: str = "", action: str | None = None,
            submission_key: str | None = None, now: dt.datetime | None = None,
            course: str | None = None, topic: int | None = None, knowledge: bool = False,
-           pin: tuple[int, int] | None = None) -> list[m.ChatMessage]:
+           pin: tuple[int, int] | None = None, producer=None) -> list[m.ChatMessage]:
     """处理学生的一条消息（或一次按钮点击）。返回新增的消息：学生这一条和智能体的回复。
 
     course：这次登录的课程。绑定了题的线程按题所在的服务器定；综合对话按登录的课程。
@@ -650,7 +625,7 @@ def handle(s: Session, user_id: str, thread: tuple[int, int] | None, text: str =
     retro_hist = None
     if flow == "retro" and ctx.problem is not None:
         retro_hist = retro.history(s, user_id, ctx.problem.server_id, ctx.problem.problem_id)
-    draft, source, check_result, retries = _produce(s, ctx, decision, flow, text, history, prior, prior_ref,
+    draft, source, check_result, retries = (producer or _produce)(s, ctx, decision, flow, text, history, prior, prior_ref,
                                                     decision.kind, visible_titles, reflect, retro_hist,
                                                     plan_step[1] if plan_step else None,
                                                     compare, retro_focus)
@@ -713,7 +688,7 @@ def handle(s: Session, user_id: str, thread: tuple[int, int] | None, text: str =
         reply={**content, "flow": flow}, reply_source=source, check_result=check_result, retries=retries,
         round_status=rnd.status, end_reason=rnd.end_reason, quiz_triggered=False,
         stuck_point_id=stuck_point.id if stuck_point is not None else None,
-        prompt_version=config.PROMPT_VERSION, model_version=reply_model,
+        prompt_version=config.CHAT_PROMPT_VERSION, model_version=reply_model,
         workflow_version=config.WORKFLOW_VERSION, duration_ms=int((time.monotonic() - t0) * 1000), created_at=now))
     llm.flush_records(s)
     s.flush()

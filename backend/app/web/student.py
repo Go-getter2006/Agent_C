@@ -475,8 +475,12 @@ def send(key: str, body: SendBody, user: m.User = Depends(student), s: Session =
         workflow.handle(s, user.student_id, th, body.text, body.action, body.submissionKey, course=user.course,
                         topic=topic, knowledge=knowledge, pin=pin)
     except llm.LLMUnavailable as exc:
-        logging.getLogger(__name__).warning("答疑失败 model=%s upstream=%s invalid=%s configured=%s",
-                                            config.DEEPSEEK_MODEL, exc.status, exc.invalid, llm.available())
+        # 回滚未完成的一问一答，再单独保存真实调用成本与校验原因。
+        s.rollback()
+        llm.flush_records(s)
+        s.commit()
+        logging.getLogger(__name__).warning("答疑失败 model=%s upstream=%s invalid=%s configured=%s reason=%s",
+                                            config.DEEPSEEK_MODEL, exc.status, exc.invalid, llm.available(), str(exc)[:250])
         raise HTTPException(status_code=502, detail=exc.student_message()) from exc
     if topic is not None:
         row = s.get(m.ChatTopic, topic)

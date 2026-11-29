@@ -17,6 +17,9 @@ from app.xdoj.fake import FakeXdoj
 UID = "2500000001"
 
 
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
+
+
 @pytest.fixture()
 def client(demo):
     with TestClient(create_app()) as c:

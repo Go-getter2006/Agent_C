@@ -1,6 +1,8 @@
 """多维掌握画像：智能体评估“理解”（要有学生原话、和事实冲突时下调）、对话行为、维度权重的学习、学生端不出数字。"""
 from __future__ import annotations
 
+import pytest
+
 import datetime as dt
 import json
 import random
@@ -16,6 +18,9 @@ from app.web.app import create_app
 
 UID = "2500000001"
 GOOD = "因为 max 一开始是 0，全是负数的时候比不过，所以要从 a[0] 开始"
+
+
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
 
 
 def _round(demo, second: str = GOOD, correct: bool | None = True, help_level: str = "H1") -> int:

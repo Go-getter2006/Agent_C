@@ -14,6 +14,9 @@ from app.chat import context, prompt_context, reply, teaching, workflow
 from app.chat.policy import Decision, PolicyInput, decide
 
 
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
+
+
 @pytest.mark.parametrize("display", ["figure", "page", "rejected"])
 @pytest.mark.usefixtures("registered_source")
 def test_vision_reply_reuses_sidebar_and_selected_judge_run(ctx, fake, monkeypatch, display):

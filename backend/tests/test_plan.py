@@ -1,6 +1,8 @@
 """还没做的题问“怎么做”：先给解题流程图，问卡在哪一步，再一步一步引导（app/chat/plan.py）。"""
 from __future__ import annotations
 
+import pytest
+
 import datetime as dt
 import json
 
@@ -11,6 +13,9 @@ from app import models as m
 from app.chat import plan, workflow
 
 UID = "2500000001"
+
+
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
 
 
 def _unsubmitted(s):
@@ -55,6 +60,8 @@ def _backend(calls: list, correct: bool | None = False):
             if "这是最后一次" in user:
                 return json.dumps({"reply": f"第 {n} 步是这样：先定好变量，再一个一个比。"}, ensure_ascii=False), 50, 20
             return json.dumps({"reply": f"看第 {n} 步，关键是「数组遍历」。你打算用什么变量记住它？"}, ensure_ascii=False), 50, 20
+        if "分析" not in system[:20] and "【学生这条消息】" in user:
+            return json.dumps({"before": "先按这个思路写，有问题再接着问。", "issues": []}, ensure_ascii=False), 50, 20
         return json.dumps({"intent": "REPLY", "skillCode": "", "hasAttempt": True, "icap": "active",
                            "answerCorrect": correct, "understood": False}), 50, 20
     return backend
@@ -178,6 +185,8 @@ def test_all_steps_and_correct_answers_move_forward(demo):
             return json.dumps({"reply": "这一步关键是「求最值」。你打算用什么变量记住目前最大的？"},
                               ensure_ascii=False), 50, 20
         # 消息分析：他说的这一步答到点上了
+        if "分析" not in system[:20] and "【学生这条消息】" in user:
+            return json.dumps({"before": "先按这个思路写，有问题再接着问。", "issues": []}, ensure_ascii=False), 50, 20
         return json.dumps({"intent": "REPLY", "skillCode": "", "hasAttempt": True, "icap": "active",
                            "answerCorrect": True, "understood": False}), 50, 20
 

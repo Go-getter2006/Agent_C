@@ -291,6 +291,30 @@ def _quote(sources: dict[int, str], attempt: int, start: int, end: int, marks: l
             "lines": dedent(lines[a - 1:b]), "mark": sorted(set(marks))}
 
 
+_SOURCE_FENCE = re.compile(r"^```[ \t]*(?:[\w+.-]+)?[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
+
+
+def _source_fences(text: str, sources: dict[int, str], allowed: set[int]) -> tuple[str, list[dict]]:
+    """仅把原样引用的学生源码恢复成代码引用块，不修改分析、不补写代码。"""
+    recovered = []
+    def replace(match):
+        wanted = [line.strip() for line in match[1].strip("\n").splitlines()]
+        hits = []
+        for no in allowed:
+            lines = sources.get(no, "").splitlines()
+            for start in range(len(lines) - len(wanted) + 1):
+                if wanted and len(wanted) <= 8 and [line.strip() for line in lines[start:start + len(wanted)]] == wanted:
+                    hits.append((no, start + 1, start + len(wanted)))
+        if len(hits) != 1:
+            raise ValueError("代码引用请用 quotes 指明真实提交版本与行号，不要在 reply 里重写代码块")
+        recovered.append(_quote(sources, *hits[0], []))
+        return ""
+    prose = _SOURCE_FENCE.sub(replace, text).strip()
+    if "```" in prose:
+        raise ValueError("请把源码引用放进 quotes，reply 只保留解释")
+    return prose, recovered
+
+
 def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement: str = "", recent: str = "",
           failure: str = "", who: tuple[str, str] = ("", ""), compare: Comparison | None = None,
           materials: PromptContext | None = None, focus: int = 0, student_notes: str = "",
@@ -306,8 +330,10 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
         out = d.get("reply")
         if not isinstance(out, str) or not (out := out.strip()):
             raise ValueError("reply 是空的")
-        if "```" in out or _leaks(out, tests):
-            raise ValueError("不能贴代码、不能出现测试数据")
+        allowed = set(compare.nos) if compare is not None else {focus} if focus else set(sources)
+        out, recovered = _source_fences(out, sources, allowed)
+        if _leaks(out, tests):
+            raise ValueError("解释里出现了隐藏测试数据，请只描述现象与差异类型，不复述具体值")
         if _SPECULATION.search(out):
             raise ValueError("对照同一组固定测试点，不能用运气或数据变化解释")
         if diff is not None and diff.available and any(
@@ -334,7 +360,7 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
             no = compare.nos[1]
             quotes[no] = [_quote(sources, no, a, a, [a])]
         blocks = quotes.pop(focus, []) + [block for group in quotes.values() for block in group]
-        draft = Draft(before=out, after=facts, submission_quotes=blocks[:2])
+        draft = Draft(before=out, after=facts, submission_quotes=(blocks + recovered)[:2])
         if check is not None and (problems := check(draft)):
             raise ValueError("；".join(problems))
         return draft
