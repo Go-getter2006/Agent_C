@@ -483,12 +483,14 @@ select.field {
   display: inline-flex;
   gap: 3px;
   flex-shrink: 0;
-  flex-wrap: wrap;
-  max-width: 150px;
+  flex-wrap: nowrap;
+  width: max-content;
+  max-width: none;
 }
 
 .cell {
   display: block;
+  flex: 0 0 auto;
   width: 10px;
   height: 10px;
   border-radius: 2px;

@@ -134,6 +134,46 @@ def flush_records(s) -> int:
     return len(rows)
 
 
+def call_text(prompt_id: str, system: str, user: str, *, max_tokens: int | None = None,
+              images: list[tuple[str, bytes]] | None = None, document: str = "",
+              pages: list[tuple[int, bytes]] | None = None, non_thinking: bool = True) -> str:
+    """One ordinary completion: no response_format, schema, content validator or automatic rewrite."""
+    if not available():
+        raise LLMUnavailable("没有配置大模型")
+    last_attempts.set(1)
+    if (hook := before_call.get()) is not None:
+        hook()
+    attachments = images or [(f"公开题面第 {n} 页", png) for n, png in pages or []]
+    model = config.DEEPSEEK_MODEL
+    content = document + "\n\n" + user if document else user
+    if attachments and config.DEEPSEEK_VISION_MODEL.lower() not in ("", "off"):
+        model = config.DEEPSEEK_VISION_MODEL
+        content = [{"type": "text", "text": document or user}]
+        for label, png in attachments:
+            content.extend([{"type": "text", "text": label}, {"type": "image_url", "image_url": {
+                "url": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "detail": "high"}}])
+        if document:
+            content.append({"type": "text", "text": user})
+    elif attachments:
+        system += "\n本次未附可用题图，不能推测图案。"
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+    started, tin, tout = time.monotonic(), 0, 0
+    try:
+        if _backend:
+            text, tin, tout = _backend(messages, False, max_tokens, 0.0)
+        else:
+            text, tin, tout, _ = _http_backend(messages, False, max_tokens, 0.0, model=model, non_thinking=non_thinking)
+        if not isinstance(text, str) or not text.strip():
+            raise LLMUnavailable("模型没有返回正文")
+    except Exception as exc:
+        error = exc if isinstance(exc, LLMUnavailable) else LLMUnavailable(type(exc).__name__)
+        _record(prompt_id, False, 1, started, tin, tout, str(error), model=model)
+        raise error from None
+    _record(prompt_id, True, 1, started, tin, tout, model=model)
+    last_model.set(model)
+    return text.strip()
+
+
 def call_json(prompt_id: str, system: str, user: str, validate: Callable[[dict], T],
               retries: int = 1, max_tokens: int | None = 800, *, pages: list[tuple[int, bytes]] | None = None,
               text_fallback: bool = True, images: list[tuple[str, bytes]] | None = None,

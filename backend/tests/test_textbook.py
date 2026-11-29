@@ -321,7 +321,7 @@ def test_private_book_uses_exact_pdf_anchors_and_preserves_citations(demo, tmp_p
             assert len(calls) == 1 and not no_match["messages"][-1].get("textbook")
             calls.clear()
             missing = client.post("/api/threads/new/messages", json={"text": "看一下 array index"})
-            assert missing.status_code == 502 and len(calls) == 1  # 无有效章节且没有正文；不再请求修格式。
+            assert missing.status_code == 200 and len(calls) == 1  # 原文直接保留，不因结构标记要求重写或拒绝。
             calls.clear()
             direct_explanation = client.post("/api/threads/new/messages", json={"text": "请解释 array index"})
             assert direct_explanation.status_code == 200 and len(calls) == 1

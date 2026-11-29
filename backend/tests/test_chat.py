@@ -318,13 +318,13 @@ def test_empty_model_reply_fails_without_a_fabricated_answer(demo):
         if "分析" in system[:20]:
             return json.dumps({"intent": "DEBUG", "skillCode": "C06.03.02", "hasAttempt": True,
                                "icap": "constructive", "answerCorrect": None, "understood": False}), 50, 20
-        return json.dumps({"before": "", "code": None, "after": ""}), 200, 60
+        return "", 200, 0
 
     with db.session_scope() as s:
         workflow.close_round(s, workflow.open_round(s, UID), "换题", db.now())
     llm.set_backend(backend)
     try:
-        with pytest.raises(llm.LLMUnavailable, match="回复是空的"), db.session_scope() as s:
+        with pytest.raises(llm.LLMUnavailable, match="模型没有返回正文"), db.session_scope() as s:
             workflow.handle(s, UID, (sid, 406), "还是有一组不过，我检查了循环，没看出问题。")
         assert len(calls) == 2  # 分析一次、生成一次；空响应也不自动再生成。
     finally:
@@ -351,7 +351,7 @@ def test_llm_good_reply_used_and_sees_failed_tests(demo):
             out = workflow.handle(s, UID, (sid, 406), "有一组不过，是循环写错了吗？")
             st = last_step(s)
             assert (st.reply_source, st.retries, st.model_version) == ("llm", 0, config.DEEPSEEK_MODEL)
-            assert texts(out[1]).startswith("先检查边界条件") and out[1].content["actions"] == ["think", "hint", "tell"]
+            assert texts(out[1]).startswith("循环在普通输入里能产生正确结果。") and out[1].content["actions"] == ["think", "hint", "tell"]
         everything = "\n".join(seen)
         # 大模型能看到没通过的那组输入（用来判断错在哪），但看不到学号和姓名
         assert "-12 -7 -30" in everything and "回复里绝不能出现这些数据" in everything

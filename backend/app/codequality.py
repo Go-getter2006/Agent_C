@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import difflib
 import hashlib
 import json
 import logging
@@ -20,6 +21,7 @@ from . import catalog, config, db, llm, models as m, pdftext
 from .xdoj.assemble import source_text
 
 VERSION = "code-portrait-2"
+CONTEXT_VERSION = "incremental-code-1"
 SETTLE = dt.timedelta(minutes=10)  # 未通过稿先等连续修改稳定；通过稿无需等待。
 STYLE = {"layout": "排版规范", "naming": "命名清晰", "constants": "常量表达", "control": "控制结构",
          "functions": "函数组织", "redundancy": "重复冗余"}
@@ -28,6 +30,8 @@ log = logging.getLogger(__name__)
 
 SYSTEM = """你是程序设计教学中的代码作品评估员，语言以实际提交的language字段为准。按题目要求和这份实际提交评估作品，不推断学生人格、独立性或真实心理能力。
 每次只分析输入items中唯一一道题的代表稿及它之前的修改轨迹。结果为扁平JSON，字段以“指标_属性”命名，例如layout_level、layout_reason。不要嵌套metrics、items或id，字段以record_json结构为准。
+previousAnalysis 若存在，是本题更早稿件已保存的分析；changes 是它到当前稿的实际改动，history 只补充它之后的新修改。
+历史结论只是参考，逐项用当前完整源码重新核对，说明原问题是否解决或出现了新问题；不能照搬历史分数或把旧行号引用为当前行号。
 只输出每份输入requestedMetrics列出的指标。已有分析不重新生成。
 量规对象 {"level":0到3的整数或null,"confidence":0到1,"reason":"用学生能懂的话说明实际表现及具体问题，一句话","next":"针对这份代码下一次可以怎样改进，一句话；没有具体改进可留空","lines":[当前代表稿源码的原始行号]}。
 文字简洁，不重复抄源码，不为凑建议挑不存在的问题。
@@ -92,6 +96,13 @@ def context(s: Session, sub: m.Submission, info=None) -> dict:
 
 
 def input_fingerprint(sub: m.Submission, data: dict) -> str:
+    # 作品不变即可复用；迟到的旧提交不会让已完成的历史作品重新付费分析。
+    data = {key: value for key, value in data.items() if key != "history"}
+    return historical_fingerprint(sub, data)
+
+
+def historical_fingerprint(sub: m.Submission, data: dict) -> str:
+    """兼容旧版包含整段轨迹的指纹，不重算已保存的合格结果。"""
     return hashlib.sha256(json.dumps([VERSION, config.DEEPSEEK_MODEL, sub.server_id, sub.problem_id, data],
                                      ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -116,7 +127,7 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
     row = cache[scope].get(fingerprint)
     # Nested transaction handles simultaneous student/teacher requests without rolling back their other work.
     if row is None:
-        previous = cache[scope].get(legacy_fingerprint(sub, data))
+        previous = cache[scope].get(historical_fingerprint(sub, data)) or cache[scope].get(legacy_fingerprint(sub, data))
         saved = copy.deepcopy(previous.result) if previous and previous.state == "ready" else {}
         if not saved:
             for candidate in cache[scope].values():
@@ -125,15 +136,16 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
                     continue
                 original = s.get(m.Submission, (candidate.server_id, candidate.submission_id))
                 old = context(s, original) if original else None
-                if old and old["code"] == data["code"] and input_fingerprint(original, old) == candidate.fingerprint:
+                if old and {k:v for k,v in old.items() if k != "history"} == {k:v for k,v in data.items() if k != "history"} \
+                        and candidate.fingerprint in (input_fingerprint(original, old), historical_fingerprint(original, old)):
                     saved = copy.deepcopy(candidate.result)
-                    saved["metrics"] = {key: value for key, value in saved.get("metrics", {}).items() if key not in ("understand", "test")}
                     break
         try:
             with s.begin_nested():
                 row = m.CodeAnalysis(user_id=sub.user_id, course=course, server_id=sub.server_id,
                                      problem_id=sub.problem_id, submission_id=sub.submission_id, fingerprint=fingerprint,
                                      version=VERSION, model=config.DEEPSEEK_MODEL,
+                                     state="ready" if complete(saved) else "pending",
                                      result=saved,
                                      retry_at=(sub.submit_time + SETTLE) if sub.judgement != "AC" and sub.submit_time else None)
                 s.add(row)
@@ -146,6 +158,10 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
             row.state = "pending" if row.attempts < 3 else "failed"
             row.retry_at = None
             row.updated_at = db.now()
+        if row.state != "ready" and row.submission_id != sub.submission_id:
+            original = s.get(m.Submission, (row.server_id, row.submission_id))
+            if original and original.submit_time and sub.submit_time and (original.submit_time, original.submission_id) < (sub.submit_time, sub.submission_id):
+                row.submission_id = sub.submission_id
         cache[scope][fingerprint] = row
         for old in cache[scope].values():
             if old.id == row.id or old.state not in ("pending", "retry") or old.problem_id != sub.problem_id or old.server_id != sub.server_id:
@@ -154,6 +170,52 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
             if previous and previous.submit_time and sub.submit_time and monday(previous.submit_time) == monday(sub.submit_time) and previous.submit_time <= sub.submit_time:
                 old.state, old.updated_at = "superseded", db.now()
     return row
+
+
+def complete(result: dict) -> bool:
+    return all(name in result.get("metrics", {}) for name in DIMENSIONS) and all(name in result for name in ("time", "space"))
+
+
+def incremental_context(s: Session, sub: m.Submission, course: str, data: dict) -> tuple[dict, int | None]:
+    """只带本题最近的已存结论、实际改动和它之后的新稿；当前完整代码仍是评分依据。"""
+    candidates = s.scalars(select(m.CodeAnalysis).where(m.CodeAnalysis.user_id == sub.user_id,
+        m.CodeAnalysis.course == course, m.CodeAnalysis.server_id == sub.server_id,
+        m.CodeAnalysis.problem_id == sub.problem_id, m.CodeAnalysis.state == "ready",
+        m.CodeAnalysis.model == config.DEEPSEEK_MODEL))
+    prior = []
+    cutoff = (sub.submit_time, sub.submission_id)
+    for row in candidates:
+        old = s.get(m.Submission, (row.server_id, row.submission_id))
+        if old and old.submit_time and sub.submit_time and (old.submit_time, old.submission_id) < cutoff and row.result:
+            prior.append((old, row))
+    if not prior:
+        output = copy.deepcopy(data)
+        # 当前稿已经以 currentSubmission 提供，不在历史里重复抄一遍。
+        if output.get("history") and output["history"][-1] == {"code": data["code"], "result": data["result"]}:
+            output["history"].pop()
+        return output, None
+    old, baseline = max(prior, key=lambda pair: (pair[0].submit_time, pair[0].submission_id))
+    student = s.get(m.Student, sub.user_id)
+    clean = lambda code: llm.strip_identity(code, sub.user_id, student.name if student else "")
+    original = clean(source_text(s, old.server_id, old.submission_id) or "")
+    history = []
+    revisions = s.scalars(select(m.Submission).where(m.Submission.user_id == sub.user_id,
+        m.Submission.server_id == sub.server_id, m.Submission.problem_id == sub.problem_id,
+        m.Submission.submit_time >= old.submit_time, m.Submission.submit_time <= sub.submit_time)
+        .order_by(m.Submission.submit_time, m.Submission.submission_id))
+    for revision in revisions:
+        position = (revision.submit_time, revision.submission_id)
+        if (old.submit_time, old.submission_id) < position < cutoff and revision.judgement not in ("PENDING", "UNKNOWN"):
+            code = clean(source_text(s, revision.server_id, revision.submission_id) or "")
+            item = {"code": code, "result": revision.judgement}
+            if code.strip() and (not history or history[-1] != item):
+                history.append(item)
+    output = {**data, "history": history, "previousAnalysis": {
+        "result": old.judgement, "metrics": baseline.result.get("metrics", {}),
+        "time": baseline.result.get("time"), "space": baseline.result.get("space")},
+        "changes": list(difflib.unified_diff(original.splitlines(), data["code"].splitlines(),
+                                            fromfile="previous", tofile="current", lineterm=""))}
+    return output, baseline.id
 
 
 def on_submission(s: Session, sub: m.Submission) -> None:
@@ -361,7 +423,7 @@ def run_pending() -> int:
             candidate.state, candidate.updated_at = "disabled", now
         if first is None:
             return 0
-        inputs, rows = {}, []
+        inputs, rows, baselines = {}, [], {}
         for row in [first]:
             if (row.user_id, row.course) != (first.user_id, first.course):
                 continue
@@ -381,9 +443,11 @@ def run_pending() -> int:
                 continue
             row.state, row.attempts = "running", row.attempts + 1
             row.retry_at, row.updated_at = now + dt.timedelta(minutes=15), now
-            inputs[row.id] = {**data, "requestedMetrics": [name for name in DIMENSIONS
+            incremental, baseline_id = incremental_context(s, sub, row.course, data)
+            inputs[row.id] = {**incremental, "requestedMetrics": [name for name in DIMENSIONS
                 if name not in (row.result or {}).get("metrics", {})],
                 "requestedComplexity": [key for key in ("time", "space") if key not in (row.result or {})]}
+            baselines[row.id] = baseline_id
             rows.append(row)
         if not inputs:
             return 0
@@ -397,6 +461,7 @@ def run_pending() -> int:
                 if row.id in results:
                     combined = {**(row.result or {}), **results[row.id],
                         "metrics": {**(row.result or {}).get("metrics", {}), **results[row.id]["metrics"]}}
+                    combined["_context"] = {"version": CONTEXT_VERSION, "baseline": baselines[row.id]}
                     layout = combined["metrics"].get("layout")
                     if layout:
                         rule = layout_reference(inputs[row.id]["code"])

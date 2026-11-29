@@ -90,9 +90,10 @@ def line_assignment(line: str) -> tuple[str, str] | None:
 
 
 def quote_range(lines: list[str], a: int, b: int, hi: int = 8) -> tuple[int, int]:
-    """在已校验的引用两边各补两行；不丢模型选中的行，最多 hi 行。"""
-    if not (1 <= a <= b <= len(lines)) or b - a + 1 > hi:
-        raise ValueError("引用范围不在源代码内，或超过行数上限")
+    """短引用补充上下文；模型选择的合法连续范围完整保留，不用行数拒绝整条答复。"""
+    if not (1 <= a <= b <= len(lines)):
+        raise ValueError("引用范围不在源代码内")
+    hi = max(hi, b - a + 1)
     start, end = a, b
     for _ in range(2):
         if start > 1 and end - start + 1 < hi:

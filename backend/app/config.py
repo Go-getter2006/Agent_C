@@ -133,9 +133,9 @@ RELABEL_SKILLS = frozenset({"C06.03.01", "C06.06.03", "C07.02.01", "C07.02.02"})
 ERROR_LIBRARY_VERSION = "1.0"  # 错误类型库
 LABELER_VERSION = "2026-11-20a"   # 次技能只列题目专门要求的
 PROMPT_VERSION = "2026-11-24a"
-CHAT_PROMPT_VERSION = "2026-11-29b"  # 仅答疑提示；不重置题目标注、参考解的后台退避
+CHAT_PROMPT_VERSION = "2026-11-29c"  # 仅答疑提示；不重置题目标注、参考解的后台退避
 CHAT_TEACHING_PROMPT_FILE = _env("CHAT_TEACHING_PROMPT_FILE", "")
-WORKFLOW_VERSION = "2026-11-29b"
+WORKFLOW_VERSION = "2026-11-29c"
 # 2026-11-20：次技能分“有测试点专门考”和“顺带用到”，见 MASTERY 里的说明（SECONDARY_SPLIT_VERSION）
 # 2026-11-20b：顺带用到的通过不改变“最近一次是不是独立做对”，知识点按最近一条直接证据定档
 MASTERY_VERSION = "2026-11-21"   # 掌握分 (1+S)/(2+S+F)，档位只看分数；证据系数和半衰期每周学（app/learn.py）

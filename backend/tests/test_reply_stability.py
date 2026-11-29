@@ -97,19 +97,21 @@ def test_failed_image_reply_does_not_silently_resend_without_images(database, mo
     assert len(calls) == 1
 
 
-def test_incomplete_json_reports_the_real_failure_without_regeneration(database):
+def test_incomplete_json_is_model_text_not_a_format_rejection(database):
     calls = []
-    def backend(messages, *_):
+    raw = '{"before":"unfinished'
+    def backend(messages, json_mode, *_):
+        assert json_mode is False
         calls.append(messages)
-        return '{"before":"unfinished', 100, 20
+        return raw, 100, 20
     llm.set_backend(backend)
     try:
         with db.session_scope() as s:
-            with pytest.raises(llm.LLMUnavailable, match="有效 JSON"):
-                produce(s, context.Ctx(user_id="test"))
+            draft, source, _, retries = produce(s, context.Ctx(user_id="test"))
+            assert draft.before == raw and source == "llm" and retries == 0
             llm.flush_records(s)
             row = s.scalar(select(m.LlmCall).where(m.LlmCall.prompt_id == "reply").order_by(m.LlmCall.id.desc()))
-            assert not row.ok and row.attempts == 1
+            assert row.ok and row.attempts == 1
         assert len(calls) == 1
     finally:
         llm.set_backend(None)
@@ -222,5 +224,41 @@ def test_reflection_keeps_model_code_without_a_second_request(database):
     try:
         out, source = summary.reflect_reply(summary.ReflectFacts(ac=None, names=[], fix=[]), "我不知道", [], "C")
         assert out == answer and source == "llm" and len(calls) == 1
+    finally:
+        llm.set_backend(None)
+
+
+def test_actual_reply_request_has_no_json_or_tool_format_constraint(database, monkeypatch):
+    import httpx
+    payloads = []
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "test-no-network")
+    def upstream(url, **kwargs):
+        payloads.append(kwargs["json"])
+        return httpx.Response(200, json={"choices":[{"message":{"content":"不知道没关系，我们从路径分段这一步看。"}}]})
+    monkeypatch.setattr(llm.httpx, "post", upstream)
+    with db.session_scope() as s:
+        draft, _, _, _ = produce(s, context.Ctx(user_id="test"))
+        assert "不知道没关系" in draft.before
+    assert len(payloads) == 1
+    assert not ({"response_format", "tools", "tool_choice", "max_tokens"} & payloads[0].keys())
+    assert payloads[0]["model"] == config.DEEPSEEK_MODEL
+
+
+def test_dont_know_followup_can_reference_a_complete_long_source(database):
+    from app.chat.prompt_context import PromptContext
+    source = "\n".join(f"int value_{n} = {n};" for n in range(20))
+    raw = '我们从这段的执行顺序看。\n<!-- agent:{"quotes":[{"attempt":1,"from":1,"to":20,"mark":[12]}]} -->'
+    calls = []
+    def backend(messages, mode, *_):
+        assert mode is False and "我不知道" in messages[1]["content"]
+        calls.append(messages)
+        return raw, 50, 25
+    llm.set_backend(backend)
+    try:
+        materials = PromptContext("", [], "", "", [], {1:source})
+        draft = retro.reply([], "我不知道", [], "C", materials=materials, focus=1)
+        assert draft.before == "我们从这段的执行顺序看。"
+        assert draft.submission_quotes[0]["lines"] == source.splitlines()
+        assert draft.submission_quotes[0]["mark"] == [12] and len(calls) == 1
     finally:
         llm.set_backend(None)

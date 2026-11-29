@@ -193,7 +193,7 @@ _SYSTEM = """你是 C 语言课程的助教。一名学生刚做完一道复习�
 - 和刚才这道小题是什么关系；
 - 下次写这类代码时先检查什么（一句话）。
 不超过 200 字，不要贴代码块（可以提一个很短的写法，用反引号），不要提测试数据和具体的输入输出，不要编造没给出的事实。
-只输出 JSON：{"analysis":"……"}"""
+直接用自然 Markdown 写出分析，不需要 JSON 包装。"""
 
 
 def analyze(s: Session, attempt: m.QuizAttempt, facts: dict) -> str:
@@ -234,15 +234,11 @@ def analyze(s: Session, attempt: m.QuizAttempt, facts: dict) -> str:
             + (f"【小题的解释】{item.explanation}\n" if item and item.explanation else "")
             + "【他以前在这里出过的错】\n" + "\n\n".join(blocks))
 
-    def validate(d: dict) -> str:
-        text = str(d.get("analysis") or "").strip()
-        if not text:
-            raise ValueError("analysis 是空的")
-        return text
-
     try:
-        return llm.call_json("quiz_recap", course_prompt(_SYSTEM, course_of(attempt.skill_code or "C")),
-                             llm.strip_identity(user, attempt.user_id), validate, retries=0, max_tokens=None, content_field="analysis")
+        from .chat import presentation
+        raw = llm.call_text("quiz_recap", course_prompt(_SYSTEM, course_of(attempt.skill_code or "C")),
+                            llm.strip_identity(user, attempt.user_id))
+        return presentation.body(raw, "analysis")
     except llm.LLMUnavailable:
         return ""
 
