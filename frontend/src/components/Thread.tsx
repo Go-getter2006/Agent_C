@@ -14,6 +14,7 @@ import { TextbookCitations } from "./Textbook";
 import Attempt from "./Attempt";
 import FlowChart from "./FlowChart";
 import Quiz from "./Quiz";
+import KnowledgeMarkdown from "./KnowledgeMarkdown";
 import { CodeBlock, Inline, Loading, Problem } from "./ui";
 
 const ACTION_LABELS: Record<HelpAction, string> = { think: "我想自己想想", hint: "再给点提示", tell: "直接讲给我" };
@@ -416,7 +417,7 @@ function MessageItem({ message, layout, disabled, daySep, live, onAction, onSend
           <span className="msg-meta"><strong>智能体</strong></span>
           {message.blocks.map((b, i) =>
             b.t === "p" ? (
-              AgentText ? <AgentText key={i} text={b.text} /> : <p key={i}><Inline text={b.text} /></p>
+              AgentText ? <AgentText key={i} text={b.text} /> : <KnowledgeMarkdown key={i} text={b.text} />
             ) : b.t === "flow" ? (
               <FlowChart key={i} steps={b.steps} pick={b.pick} current={b.current} done={b.done}
                 live={live} disabled={disabled} onSend={onSend} />

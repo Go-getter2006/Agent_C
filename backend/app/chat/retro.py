@@ -22,6 +22,7 @@ from .. import models as m
 from ..taxonomy import course_prompt, error_name
 from ..xdoj.assemble import assemble_submission
 from .prompt_context import PromptContext
+from . import presentation
 from .teaching import JUDGE_EVIDENCE_GUIDANCE
 from .text import dedent, quote_range
 from .validate import Draft
@@ -273,7 +274,7 @@ _SYSTEM = """你是 C 语言课程的助教。一名学生回头问了一个问�
 先看评测事实，再根据对应版本的源码解释。错误标注只作为线索。缺评测明细时照样解释能确认的改动，说明哪些原因尚无法确定。
 不要逐次抄摘要，已经列明的评测事实无需复述。不泄露隐藏测试数据、学生姓名或学号，不手抄代码或输出 Markdown 代码块。
 涉及具体源码时用 quotes 引用原版，attempt 填提交次数，from/to 选连续上下文，mark 只标关键行。一般给一到两处引用。
-只输出 JSON：{"reply":"针对这句提问的解释","quotes":[{"attempt":4,"from":6,"to":8,"mark":[7]}]}"""
+直接用 Markdown 解释本轮问题。引用可在文末 agent 标记的 quotes 数组中给出，正文不要放进 JSON。"""
 
 
 def _quote(sources: dict[int, str], attempt: int, start: int, end: int, marks: list[int]) -> dict:
@@ -296,7 +297,7 @@ def _source_fences(text: str, sources: dict[int, str], allowed: set[int]) -> tup
         for no in allowed:
             lines = sources.get(no, "").splitlines()
             for start in range(len(lines) - len(wanted) + 1):
-                if wanted and len(wanted) <= 8 and [line.strip() for line in lines[start:start + len(wanted)]] == wanted:
+                if wanted and [line.strip() for line in lines[start:start + len(wanted)]] == wanted:
                     hits.append((no, start + 1, start + len(wanted)))
         if len(hits) != 1:
             return match[0]  # 普通示例或不明确的引用保留模型原文，不冒充学生源码，也不丢弃回答。
@@ -318,18 +319,16 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
 
     def validate(d: dict) -> Draft:
         out = d.get("reply")
-        if not isinstance(out, str) or not (out := out.strip()):
-            raise ValueError("reply 是空的")
-        allowed = set(compare.nos) if compare is not None else {focus} if focus else set(sources)
+        out = out.strip() if isinstance(out, str) else ""
+        allowed = set(sources)
         out, recovered = _source_fences(out, sources, allowed)
         quotes = {}
         requested = d.get("quotes")
-        for item in requested[:2] if isinstance(requested, list) else []:
+        for item in requested if isinstance(requested, list) else []:
             if not isinstance(item, dict):
                 continue
             no, a, b = (item.get(key) for key in ("attempt", "from", "to"))
-            if not all(type(x) is int for x in (no, a, b)) or no not in sources \
-                    or (compare is not None and no not in compare.nos) or (compare is None and focus and no != focus):
+            if not all(type(x) is int for x in (no, a, b)) or no not in sources:
                 continue
             raw_marks = item.get("mark")
             marks = [n for n in raw_marks if type(n) is int and a <= n <= b] if isinstance(raw_marks, list) else []
@@ -341,10 +340,10 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
             no = compare.nos[1]
             quotes[no] = [_quote(sources, no, a, a, [a])]
         blocks = quotes.pop(focus, []) + [block for group in quotes.values() for block in group]
-        draft = Draft(before=out, after=facts, submission_quotes=(blocks + recovered)[:2])
+        draft = Draft(before=out, after=facts, submission_quotes=blocks + recovered)
         return draft
 
-    system = course_prompt(_SYSTEM + "\n\n" + JUDGE_EVIDENCE_GUIDANCE, course)
+    system = course_prompt(_SYSTEM + "\n\n" + JUDGE_EVIDENCE_GUIDANCE + "\n\n" + presentation.GUIDANCE, course)
     document = materials.document if materials else (
         f"【题目】\n{pdftext.for_llm(llm.strip_identity(statement, *who))[:1500]}" if statement else "")
     images = materials.images if materials else []
@@ -371,6 +370,8 @@ def reply(hist: list[dict], text: str, tests: list[dict], course: str, statement
     if recent:
         user += f"\n\n【最近的对话】\n{recent}"
     user += "\n\n【他问的】\n" + llm.strip_identity(text, *who)
-    return llm.call_json("retro_compare" if compare is not None else "retro_reply", system, user, validate,
-                         retries=0, max_tokens=None, images=images, document=document,
-                         text_fallback=False, content_field="reply")
+    raw = llm.call_text("retro_compare" if compare is not None else "retro_reply", system, user, images=images, document=document)
+    draft = validate(presentation.payload(raw, "reply"))
+    if not (draft.before or draft.submission_quotes):
+        draft.before = raw
+    return draft

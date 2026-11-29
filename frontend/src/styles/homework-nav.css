@@ -42,8 +42,7 @@
 .homework-general small { font-size: 11px; color: var(--ink-3); }
 .homework-nav .problem-list-content { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
 .homework-nav .plist { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; }
-.submission-history .cells { align-self: flex-start; margin: 8px 0; flex-wrap: wrap; }
-.side-latest > .cells { flex-wrap: wrap; }
+.submission-history .cells { align-self: flex-start; margin: 8px 0; }
 @media (prefers-reduced-motion: reduce) {
   .homework-nav-track { transition: none; }
 }

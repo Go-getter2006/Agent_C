@@ -162,7 +162,7 @@ _GUIDE = """你是 C 语言课程的助教。学生在做一道题，解题步�
 如果说明这是最后一次，就把这一步怎么做直接讲清楚（仍然不写完整代码），不用再问。
 看“最近的对话”：你上一句问了什么、他答了什么，接着他的话说，不重复问同一个问题；他答对了一部分就先肯定那一部分。
 看“他的情况”：哪些知识点他还薄弱、以前在别的题上卡过什么，薄弱的地方讲得更细；不要把这些情况原样说给他听。
-只输出 JSON：{"reply":"……"}"""
+直接用自然 Markdown 回答，不需要 JSON 包装。"""
 
 
 def _what(st: dict) -> str:
@@ -203,12 +203,6 @@ def guide(steps: list[dict], i: int, tries: int, said: str, statement: str, cour
 
     last = tries >= 2
 
-    def validate(d: dict) -> str:
-        out = str(d.get("reply") or "").strip()
-        if not out:
-            raise ValueError("模型没有返回引导正文")
-        return out
-
     flow = "\n".join(f"{k + 1}. {st['title']}" + (f"：{st['how']}" if st.get("how") else "")
                      + (f"（关键知识点：{st['kp']}）" if st.get("kp") else "") for k, st in enumerate(steps))
     user = ("【题面】\n" + pdftext.for_llm(statement)[:1500] + "\n【解题步骤】\n" + flow
@@ -217,9 +211,10 @@ def guide(steps: list[dict], i: int, tries: int, said: str, statement: str, cour
             + ("\n【他的情况】\n" + "\n".join(situation) if situation else "")
             + ("\n【最近的对话】\n" + recent if recent else "")
             + ("\n【他刚才说的】\n" + llm.strip_identity(said, *who) if said else ""))
-    return llm.call_json("plan_guide", course_prompt(_GUIDE, course), user, validate, retries=0, max_tokens=None,
-                         pages=pdftext.guide_pages(document, statement, said), non_thinking=True,
-                         text_fallback=False, content_field="reply"), "llm"
+    from . import presentation
+    raw = llm.call_text("plan_guide", course_prompt(_GUIDE, course), user,
+                        pages=pdftext.guide_pages(document, statement, said), non_thinking=True)
+    return presentation.body(raw), "llm"
 
 
 def active(msg: m.ChatMessage | None) -> dict | None:

@@ -1,0 +1,77 @@
+"""Persisted work is reused; new work receives prior findings and only unseen revisions."""
+import datetime as dt
+import json
+
+from sqlalchemy import func, select
+
+from app import codequality, db, llm, models as m
+from tests.test_portrait import UID, output, sub
+
+
+def worker(monkeypatch, calls):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    def generate(purpose, system, user, validate, **kwargs):
+        items = json.loads(user)["items"]
+        calls.extend(items)
+        return validate(output({item["id"]: item for item in items}))
+    monkeypatch.setattr(llm, "call_json", generate)
+
+
+def test_new_code_uses_saved_analysis_and_actual_delta(demo, monkeypatch):
+    calls = []
+    worker(monkeypatch, calls)
+    sid, at = demo["server_id"], db.now() - dt.timedelta(hours=2)
+    original = "int main(){\nint total = 0;\nreturn total;\n}"
+    current = original.replace("int total = 0;", "int total = 1;")
+    with db.session_scope() as s:
+        first = sub(s, sid, 951001, at, original)
+        baseline_id = codequality.enqueue(s, first, "C").id
+    assert codequality.run_pending() == 1
+    with db.session_scope() as s:
+        second = sub(s, sid, 951002, at + dt.timedelta(minutes=1), current)
+        codequality.on_submission(s, second)
+    assert codequality.run_pending() == 1
+    assert len(calls) == 2
+    latest = calls[-1]
+    assert latest["previousAnalysis"]["metrics"]["layout"]["level"] == 2
+    assert latest["history"] == []
+    assert "\n".join(row["text"] for row in latest["currentSubmission"]["lines"]) == current
+    assert "-int total = 0;" in latest["changes"] and "+int total = 1;" in latest["changes"]
+    with db.session_scope() as s:
+        row = codequality.enqueue(s, s.get(m.Submission, (sid, 951002)), "C")
+        assert row.state == "ready" and row.result["_context"]["baseline"] == baseline_id
+    assert codequality.run_pending() == 0 and len(calls) == 2
+
+
+def test_late_historical_submission_does_not_reanalyse_completed_code(demo, monkeypatch):
+    calls = []
+    worker(monkeypatch, calls)
+    sid, at = demo["server_id"], db.now() - dt.timedelta(hours=2)
+    with db.session_scope() as s:
+        current = sub(s, sid, 952001, at, "int main(){return 3;}")
+        original_id = codequality.enqueue(s, current, "C").id
+    assert codequality.run_pending() == 1
+    with db.session_scope() as s:
+        sub(s, sid, 952000, at - dt.timedelta(minutes=1), "int main(){return 2;}", "WA")
+    with db.session_scope() as s:
+        row = codequality.enqueue(s, s.get(m.Submission, (sid, 952001)), "C")
+        assert row.id == original_id and row.state == "ready"
+        assert s.scalar(select(func.count()).select_from(m.CodeAnalysis)) == 1
+    assert codequality.run_pending() == 0 and len(calls) == 1
+
+
+def test_completed_old_fingerprint_is_reused_without_paid_work(demo, monkeypatch):
+    calls = []
+    worker(monkeypatch, calls)
+    sid, at = demo["server_id"], db.now() - dt.timedelta(hours=2)
+    with db.session_scope() as s:
+        current = sub(s, sid, 953001, at, "int main(){return 3;}")
+        data = codequality.context(s, current)
+        saved = codequality.validate(output({1: data}), {1: data})[1]
+        s.add(m.CodeAnalysis(user_id=UID, course="C", server_id=sid, problem_id=current.problem_id,
+            submission_id=current.submission_id, fingerprint=codequality.historical_fingerprint(current, data),
+            version=codequality.VERSION, model=codequality.config.DEEPSEEK_MODEL, state="ready", result=saved))
+    with db.session_scope() as s:
+        row = codequality.enqueue(s, s.get(m.Submission, (sid, 953001)), "C")
+        assert row.state == "ready" and row.result == saved
+    assert codequality.run_pending() == 0 and calls == []

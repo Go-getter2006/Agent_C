@@ -44,7 +44,8 @@ def test_quotes_keep_context_and_original_line_numbers(a, b, expected):
 
 def test_quotes_never_invent_missing_context_or_accept_bad_ranges():
     assert quote_range(["int x;", "x = 0;"], 2, 2) == (1, 2)
-    for a, b in [(0, 1), (3, 2), (1, 9), (1, 13)]:
+    assert quote_range(["x;"] * 12, 1, 12) == (1, 12)
+    for a, b in [(0, 1), (3, 2), (1, 13)]:
         with pytest.raises(ValueError):
             quote_range(["x;"] * 12, a, b)
 

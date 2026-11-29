@@ -200,6 +200,9 @@ def build(snap, knowledge: list[dict]) -> dict:
         ability["state"] = "暂无记录" if value is None else "表现较稳" if value >= .75 else "继续巩固" if value >= .5 else "优先练习"
     analysis = {"total": len(rows_by_id), "ready": sum(row.state == "ready" for row in rows_by_id.values()),
                 "pending": len(pending), "failed": sum(row.state == "failed" for row in rows_by_id.values())}
+    for dimension in style:
+        if dimension["value"] is None and not dimension["state"]:
+            dimension["state"] = "分析处理中" if pending else "分析暂未完成" if analysis["failed"] else "暂无适用评价"
     return {"version": VERSION, "abilities": abilities,
             "analysis": analysis,
             "style": {"dimensions": style, "weeks": weekly, "currentWeek": current_start,

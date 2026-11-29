@@ -150,10 +150,10 @@ def test_new_submissions_refresh_queue_and_retain_changed_revision_history(demo)
         assert original.state=="superseded"
         c=sub(s,demo["server_id"],930003,at+dt.timedelta(minutes=2),"int main(){return 0;}")
         codequality.on_submission(s,c)
-        assert original.state=="superseded"
+        assert original.state=="pending"  # 同一作品回到待分析队列，复用原作业，不另建重复任务。
         current=s.scalar(select(m.CodeAnalysis).where(m.CodeAnalysis.submission_id==c.submission_id))
         assert current.state=="pending"
-        assert s.scalar(select(func.count()).select_from(m.CodeAnalysis))==3
+        assert s.scalar(select(func.count()).select_from(m.CodeAnalysis))==2
 
 
 def test_analysis_export_obeys_text_and_source_controls(demo):

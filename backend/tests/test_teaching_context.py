@@ -194,7 +194,7 @@ def test_homework_stages_cover_logic_and_format_without_early_code(demo):
         try:
             ask = workflow.handle(s, uid, (sid, pid), "这题哪儿有问题？", submission_key=quoted)[-1]
             blocks = ask.content["blocks"]
-            assert "处理逻辑、输入输出" in workflow.message_text(ask)
+            assert workflow.message_text(ask).startswith("几组的输出分隔有问题。")  # 模型写正文，程序不再拼类型句子。
             assert next(b for b in blocks if b["t"] == "flow")["current"] == 1
             assert not any(b["t"] == "code" for b in blocks)
             assert "比较并更新（标出的步骤）" in talk.message_for_model(ask)

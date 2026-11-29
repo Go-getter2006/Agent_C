@@ -58,7 +58,7 @@ export default function LearningPortrait({data,knowledge,onPractice}:{data:Learn
  const inspect=(d:PortraitDimension,dimensions:PortraitDimension[])=>open({title:d.name,dimension:d,dimensions});
  const selected=panel?.dimension,shownRecords=selected?.records||panel?.records,shownFacts=selected?.facts||panel?.facts;
  const analysis=data.analysis;
- const status=analysis&&analysis.ready<analysis.total?`已分析 ${analysis.ready} / ${analysis.total} 份代码${analysis.failed?' · 部分分析暂未完成':' · 正在更新'}`:'';
+ const status=analysis&&analysis.ready<analysis.total?`已分析 ${analysis.ready} / ${analysis.total} 份代码${analysis.pending?' · 分析处理中':analysis.failed?' · 部分分析暂未完成':''}`:'';
  return <><div className="learning-portrait" aria-label="四项学情画像">
   <section className="card portrait-card"><Header title="能力分布" sub="题目理解、代码实现与改错表现" action={<span className="portrait-mini-legend"><i/>当前表现</span>}/><Radar dimensions={data.abilities} onSelect={d=>inspect(d,data.abilities)}/><footer className="portrait-footer"><span>{status||'OJ 练习为主 · 对话与复习补充'}</span><button onClick={()=>inspect(data.abilities[0],data.abilities)}>查看依据<ArrowUpRight size={12}/></button></footer></section>
   <Mastery points={points} open={open}/>

@@ -24,6 +24,7 @@ from .. import accounts, catalog, changes, db, llm, pdftext
 from .. import models as m
 from ..taxonomy import course_prompt, error_name
 from .proactive import _course, fix_excerpt
+from . import presentation
 
 log = logging.getLogger("chat.summary")
 RECENT = dt.timedelta(days=2)
@@ -38,25 +39,22 @@ def _sent(s: Session, sub: m.Submission) -> bool:
 
 
 _SYSTEM = """你是 C 语言课程的助教。一名学生一道题前面没通过，后来大幅改了代码、通过了，看起来换了一种做法。
-对比他前后两份代码的思路。只输出 JSON：
-{"before":"原来的做法，一句话","after":"现在的做法，一句话","compare":"两种做法的区别，原来的写法问题可能出在哪，不超过 100 字","question":"问他为什么换做法的一句话，以问号结尾"}
+对比他前后两份代码的思路。直接用 Markdown 说明原来的做法、现在的做法、区别和原来卡在哪里，最后可问一句为什么换做法。正文不要放进 JSON。
 要求：只说思路和写法，不要贴大段代码；不要提测试数据、具体的输入输出；不要提学号、姓名；用“你”称呼他。"""
 
 
 def _compare_llm(before: list[str], after: list[str], tests: list[dict], course: str, statement: str = "",
                  problems: list[str] | None = None, who: tuple[str, str] = ("", "")) -> list[str] | None:
-    def validate(d: dict) -> list[str]:
-        parts = [str(d.get(k) or "").strip() for k in ("before", "after", "compare", "question")]
-        if not any(parts):
-            raise ValueError("模型没有返回总结正文")
-        return parts
-
     user = (("【题目】\n" + pdftext.for_llm(llm.strip_identity(statement, *who))[:1500] + "\n\n" if statement else "")
             + ("【原来没过时程序标出的问题】" + "、".join(problems) + "\n\n" if problems else "")
             + "【原来的代码】\n" + llm.strip_identity("\n".join(before), *who) +
             "\n\n【通过的代码】\n" + llm.strip_identity("\n".join(after), *who))
     try:
-        return llm.call_json("summary_compare", course_prompt(_SYSTEM, course), user, validate, retries=0, max_tokens=None)
+        raw = llm.call_text("summary_compare", course_prompt(_SYSTEM, course), user)
+        data = presentation.payload(raw)
+        if all(key in data for key in ("before", "after", "compare", "question")):
+            return [str(data.get(key) or "").strip() for key in ("before", "after", "compare", "question")]
+        return ["", "", raw, ""]
     except llm.LLMUnavailable:
         return None
 
@@ -101,9 +99,9 @@ def on_pass(s: Session, sub: m.Submission, now: dt.datetime | None = None) -> m.
                                     names[:3], (ctx.user_id, ctx.user_name))
         if compared:
             before, after, diff, question = compared
-            blocks += [{"t": "p", "text": f"看你大幅改了代码（改了 {whole.changed} 行），换了一种做法："},
-                       {"t": "p", "text": f"原来：{before}"}, {"t": "p", "text": f"现在：{after}"},
-                       {"t": "p", "text": diff}, {"t": "p", "text": question}]
+            blocks.append({"t": "p", "text": f"看你大幅改了代码（改了 {whole.changed} 行）："})
+            blocks.extend({"t": "p", "text": value} for value in (
+                f"原来：{before}" if before else "", f"现在：{after}" if after else "", diff, question) if value)
         else:
             blocks.append({"t": "p", "text": f"看你大幅改了代码（改了 {whole.changed} 行），像是换了一种做法。"
                                              "能说说为什么换吗？原来的写法卡在哪里？"})
@@ -173,7 +171,7 @@ _REFLECT_SYSTEM = """你是 C 语言课程的助教。一名学生刚把一道�
 - 没说到点上、说偏了：先肯定他愿意回顾，再温和地点出真正的关键；
 - 说“不知道”或者很含糊：直接用一句话告诉他关键是什么。
 不要出题，不要贴代码，不要提测试数据和具体的输入输出，不要提学号、姓名，用“你”称呼他。
-只输出 JSON：{"reply":"……"}"""
+直接用自然 Markdown 回答，不需要 JSON 包装。"""
 
 
 def reflect_template(facts: ReflectFacts | None) -> str:
@@ -189,19 +187,13 @@ def reflect_reply(facts: ReflectFacts | None, text: str, tests: list[dict], cour
     if facts is None:
         raise llm.LLMUnavailable("回顾证据不可用")
 
-    def validate(d: dict) -> str:
-        out = str(d.get("reply") or "").strip()
-        if not out:
-            raise ValueError("reply 是空的")
-        return out
-
     user = (("【题目】\n" + pdftext.for_llm(llm.strip_identity(statement, *who))[:1200] + "\n" if statement else "")
             + "【前面没过时的问题】" + ("、".join(facts.names) or "（没有标出来）")
             + "\n【他最后改的几行】\n" + (llm.strip_identity("\n".join(facts.fix), *who) or "（没有）")
             + (f"\n【最近的对话】\n{recent}" if recent else "")
             + "\n【他的回答】\n" + llm.strip_identity(text, *who))
-    return llm.call_json("reflect_reply", course_prompt(_REFLECT_SYSTEM, course), user, validate,
-                         retries=0, max_tokens=None, content_field="reply"), "llm"
+    raw = llm.call_text("reflect_reply", course_prompt(_REFLECT_SYSTEM, course), user)
+    return presentation.body(raw), "llm"
 
 
 def drop_reflection(msg: m.ChatMessage) -> None:
