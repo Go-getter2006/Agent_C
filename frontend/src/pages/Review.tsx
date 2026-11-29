@@ -93,9 +93,14 @@ function ReviewList({ d, currentTitle, waiting, history, requested, selected, on
   const requestKey = requested ? requested.requestKey ?? `i${requested.itemId}` : "";
   return (
     <div className="topic-pane">
-      <header className="topic-head">
-        <h2>复习</h2>
-        {d && <span className="note num">今天 {d.doneToday}/{d.dailyLimit}</span>}
+      <header className="topic-head review-topic-head">
+        <div className="review-topic-heading"><h2>复习</h2>
+          {d && <span className="note num">今天 {d.doneToday}/{d.dailyLimit}</span>}
+        </div>
+        <button type="button" className="btn btn-sm btn-primary review-plan-button"
+          aria-current={selected === "plan" ? "page" : undefined}
+          title={d ? `到期 ${d.due.length} 项 · 接下来 ${d.upcoming.length} 项` : undefined}
+          onClick={() => onOpen("plan")}><CalendarClock size={14} aria-hidden="true" />复习安排</button>
       </header>
       <nav className="topic-list" aria-label="复习记录">
         {currentTitle && (
@@ -111,10 +116,6 @@ function ReviewList({ d, currentTitle, waiting, history, requested, selected, on
         {!currentTitle && waiting && (
           <span className="topic-item topic-wait" role="status"><strong>题目正在准备</strong><small>好了会自己出现</small></span>
         )}
-        <button type="button" className="topic-item" aria-current={selected === "plan" ? "true" : undefined} onClick={() => onOpen("plan")}>
-          <strong><CalendarClock size={14} aria-hidden="true" /> 复习安排</strong>
-          <small>{d ? `到期 ${d.due.length} 项 · 接下来 ${d.upcoming.length} 项` : "　"}</small>
-        </button>
         {history.map((a) => (
           <button key={a.attemptId} type="button" className="topic-item"
             aria-current={selected === `a${a.attemptId}` || (selected === requestKey && requested?.attemptId === a.attemptId) ? "true" : undefined}

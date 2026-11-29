@@ -17,6 +17,9 @@ from app.web.student import topic_title
 UID = "2500000001"
 
 
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
+
+
 @pytest.fixture()
 def client(demo):
     with TestClient(create_app()) as c:
@@ -124,7 +127,7 @@ def test_delete_legacy_chat_leaves_homework_and_other_course(client):
 
 def test_rounds_follow_the_conversation_even_when_linked_to_same_homework(client, demo, monkeypatch):
     login(client)
-    monkeypatch.setattr(llm, "_backend", lambda *_: ('{"before":"先看这个概念。"}', 10, 10))
+    monkeypatch.setattr(llm, "_backend", lambda *_: ('{"before":"先看这个概念。","issues":[]}', 10, 10))
     homework = f"p{demo['server_id']}-406"
     now = db.now()
     with db.session_scope() as s:

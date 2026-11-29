@@ -1,9 +1,11 @@
 """把演示数据入库。
 
 数据不是直接写表：先用内容和 fixture.json 搭一台假的 XDOJ，再让真实的同步程序去“同步”它，
-然后按时间顺序跑标注、学情证据和几段对话。这样演示环境里看到的每一项都是真实流程产生的。
+然后按时间顺序跑标注、学情证据和几段对话。演示答复由显式脚本生成，不代表在线模型实测；同步、绑定和状态仍走真实流程。
 """
 from __future__ import annotations
+
+from .replies import produce as demo_produce
 
 import datetime as dt
 import json
@@ -180,7 +182,7 @@ def _run_timeline(server_id: int, now: dt.datetime, with_story: bool) -> None:
 
     def say(minutes_ago: float, problem: int, text: str = "", action: str | None = None):
         def run(s, at):
-            workflow.handle(s, uid, (server_id, problem), text, action, now=at)
+            workflow.handle(s, uid, (server_id, problem), text, action, now=at, producer=demo_produce)
         events.append((now - dt.timedelta(minutes=minutes_ago), 1, run))
 
     def answer_quiz(minutes_ago: float, confidence: str):

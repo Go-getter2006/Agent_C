@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import json
 import io
 from zipfile import ZipFile
@@ -17,6 +19,9 @@ from tests.test_pdftext import make_pdf
 
 SENTENCE = "An array index starts at zero."
 HEADINGS = ("1.1 Arrays", "1.1.1 Array index", "1.1.2 Array length")
+
+
+pytestmark = pytest.mark.usefixtures("offline_chat_model")
 
 
 def test_figure_matches_selected_id_or_an_exact_reference_in_the_text(demo):

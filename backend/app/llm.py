@@ -2,7 +2,7 @@
 
 统一做这几件事：结构化输出、程序校验、重试、提示词带版本号、记录耗时和费用。
 发给大模型的内容不带学号和姓名；源码里的姓名学号先去掉（strip_identity）。
-没有配置 key 时 available() 为假，调用方走规则或固定模板。
+没有配置 key 时 available() 为假；教学答疑报告真实错误，不返回固定教学答复。
 """
 from __future__ import annotations
 
@@ -26,12 +26,13 @@ T = TypeVar("T")
 # 测试时可以换成假的后端：fn(messages, json_mode, max_tokens, temperature) -> (text, tokens_in, tokens_out)
 _backend: Callable | None = None
 last_model: ContextVar[str] = ContextVar("last_successful_llm_model", default="")
+last_attempts: ContextVar[int] = ContextVar("last_llm_attempts", default=0)
 # 调大模型之前先做的事（后台任务用 db.releasing 设：先把已经写的提交，不拿着 SQLite 的写锁等大模型）
 before_call: ContextVar[Callable[[], None] | None] = ContextVar("llm_before_call", default=None)
 
 
 class LLMUnavailable(RuntimeError):
-    """没有配置大模型，或者调用、校验反复失败。调用方要有不依赖大模型的退路。"""
+    """没有配置大模型，或者调用、校验反复失败。调用方报告真实状态，不能用固定教学内容冒充有效回复。"""
 
     invalid = False   # True：连上了、但输出反复不合格（换个时间再问多半还是不合格）；False：没配置、没连上
     status: int | None = None
@@ -106,6 +107,8 @@ def _http_backend(messages, json_mode: bool, max_tokens: int | None, temperature
 
 _pending: list[dict] = []
 _pending_lock = threading.Lock()
+_CHAT_PURPOSES = frozenset({"reply", "reflect_reply", "retro_reply", "retro_compare",
+                            "knowledge_reply", "knowledge_search", "reply_probe"})
 
 
 def _record(prompt_id: str, ok: bool, attempts: int, started: float, tin: int, tout: int, error: str = "",
@@ -114,7 +117,9 @@ def _record(prompt_id: str, ok: bool, attempts: int, started: float, tin: int, t
     cost = (tin * config.LLM_PRICE_IN + tout * config.LLM_PRICE_OUT) / 1_000_000
     with _pending_lock:
         _pending.append(dict(
-            ts=db.now(), prompt_id=prompt_id, prompt_version=config.PROMPT_VERSION, model=model or config.DEEPSEEK_MODEL,
+            ts=db.now(), prompt_id=prompt_id,
+            prompt_version=config.CHAT_PROMPT_VERSION if prompt_id in _CHAT_PURPOSES else config.PROMPT_VERSION,
+            model=model or config.DEEPSEEK_MODEL,
             ok=ok, attempts=attempts, duration_ms=int((time.monotonic() - started) * 1000),
             tokens_in=tin, tokens_out=tout, cost_yuan=round(cost, 6), error=error[:250]))
 
@@ -229,6 +234,7 @@ def decode_json_object(text: str, *, allow_extra_closers: bool = False, flat_fie
 
 
 def _json_request(prompt_id, system, user, validate, retries, max_tokens, model, non_thinking=False, temperature=0.0, schema=None):
+    last_attempts.set(0)
     hook = before_call.get()
     if hook is not None:
         hook()
@@ -237,6 +243,7 @@ def _json_request(prompt_id, system, user, validate, retries, max_tokens, model,
         messages[0]["content"] += "\n通过record_json提交上述JSON对象，不另发文字消息。"
     started, tin, tout, last, invalid = time.monotonic(), 0, 0, "", False
     for attempt in range(1, retries + 2):
+        last_attempts.set(attempt)
         try:
             finish_reason = None
             if _backend:

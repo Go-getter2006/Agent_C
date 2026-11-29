@@ -61,3 +61,6 @@
 @media(max-width:600px){.progress-actions-layout{gap:18px}.progress-actions-layout>.card>.card-head{flex-wrap:wrap;gap:12px}.progress-actions-layout .field-sm{max-width:100%}.progress-error-title{gap:8px}.progress-error-title>button{font-size:14px}.progress-error-bottom{align-items:flex-start;flex-direction:column}.portrait-heat-scale>i{width:100px}.knowledge-details-tools{align-items:stretch;flex-wrap:wrap}}
 
 .portrait-centre-value{font-variant-numeric:tabular-nums}.portrait-sector,.portrait-mastery-nav button,.portrait-breadcrumb button{touch-action:manipulation}
+.review-topic-head{flex-direction:row;align-items:flex-start;justify-content:space-between;gap:var(--sp-8)}
+.review-topic-heading{display:flex;flex-direction:column;gap:var(--sp-10);min-width:0}
+.review-plan-button{flex-shrink:0;white-space:nowrap}
