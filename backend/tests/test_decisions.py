@@ -59,7 +59,7 @@ def test_review_pick_and_quiz_plan_are_recorded(demo):
 
 
 def test_notice_decisions(demo):
-    """刚交的没过的提交：发了哪种主动消息记一条；再处理同一次提交记“已经发过”；很久以前的、批量补同步的不记。"""
+    """主动分析入队可审计；同步本身不调用模型，缺少完整证据或批量历史提交不排付费任务。"""
     sid = demo["server_id"]
     with db.session_scope() as s:
         old = s.get(m.Submission, (sid, 537201))
@@ -73,16 +73,11 @@ def test_notice_decisions(demo):
                                 role="primary", confidence=0.9, is_current=True))
         s.flush()
         before = s.scalar(select(m.DecisionLog.id).order_by(m.DecisionLog.id.desc())) or 0   # 演示数据入库时也记过
-        msg = proactive.on_failed_submission(s, sub, now)
+        proactive.on_failed_submission(s, sub, now)
         notices = select(m.DecisionLog).where(m.DecisionLog.kind == "notice", m.DecisionLog.id > before)
         rows = s.scalars(notices).all()
-        assert len(rows) == 1 and rows[0].ref["submission"] == new_id
-        if msg is not None:
-            assert rows[0].chosen.startswith("send:") and rows[0].ref["message"] == msg.id
-            assert rows[0].context["attemptNo"] >= 1 and rows[0].context["error"] == "LP01"
-            proactive.on_failed_submission(s, sub, now)
-            again = s.scalars(notices.order_by(m.DecisionLog.id)).all()
-            assert again[-1].chosen.startswith(("skip:", "update:"))
+        assert rows == []  # a done flag without source/judge/runs is not complete evidence
+        assert s.scalar(select(m.ChatMessage).where(m.ChatMessage.failure_submission_id == new_id)) is None
         n = len(s.scalars(notices).all())
         old.notice_eligible = None                                                       # 没标过“该提醒”的
         proactive.on_failed_submission(s, old, old.submit_time + dt.timedelta(hours=5))   # 很久以前的：不记
