@@ -316,7 +316,8 @@ def evidence_card(ctx: Ctx) -> dict:
 
 
 # ------------------------------------------------------------ 给大模型的完整情况（学生看不到）
-def tutor_context(s: Session, ctx: Ctx, now: dt.datetime, question: str = "", previous_question: str = "") -> None:
+def tutor_context(s: Session, ctx: Ctx, now: dt.datetime, question: str = "", previous_question: str = "",
+                  through_submission_id: int | None = None) -> None:
     """题目、全部测试点、这道题以前的提交、学情、在别的题上纠结过什么。只放进给大模型的提示里。"""
     from .. import changes, profile
     from ..taxonomy import KNOWLEDGE_POINTS, TOPICS, kp_of_skill
@@ -334,6 +335,8 @@ def tutor_context(s: Session, ctx: Ctx, now: dt.datetime, question: str = "", pr
             ctx.all_tests.append({"testcaseId": tc.testcase_id, "standardInput": inp, "standardOutput": out,
                                   "standardInputAvailable": inp is not None, "standardOutputAvailable": out is not None})
         subs = catalog.user_submissions(s, ctx.user_id, sid, pid, until=now)
+        if through_submission_id is not None:
+            subs = [sub for sub in subs if sub.submission_id <= through_submission_id]
         ctx.attempts = subs
         prev_lines = None
         for i, sub in enumerate(subs[-8:], start=max(1, len(subs) - 7)):

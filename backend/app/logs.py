@@ -60,7 +60,7 @@ KINDS: dict[str, str] = {
 }
 MAX_IDS = 5000   # 开发者全选所有班时也够
 # 导出文件的格式版本：列或 data 里的字段改了就改这个（logs-2：加“栏目”“代码”两列、复习小题全过程、可选提交源码）
-EXPORT_VERSION = "logs-10"
+EXPORT_VERSION = "logs-11"
 MAX_DAYS = 366
 TTL_DAYS = 7
 
@@ -277,7 +277,7 @@ def collect(s: Session, user_ids: list[str], date_from: dt.datetime, date_to: dt
                     data={"message": msg.id, "round": msg.round_id, "topic": msg.topic_id, "proactive": proactive,
                           "conversation": conversation,
                           **({"noticeEvidence": {key: msg.content["proactive"][key] for key in (
-                              "kind", "submission", "evidenceVersion", "judge", "sourceAvailable", "testCount",
+                              "kind", "submission", "evidenceVersion", "judge", "source", "model", "sourceAvailable", "testCount",
                               "passedCount", "failedOutputsAvailable", "standardInputsAvailable", "standardOutputsAvailable")
                               if key in msg.content["proactive"]}} if isinstance((msg.content or {}).get("proactive"), dict) else {}),
                           "help": None if proactive else st.help_level if st else None, "exampleCode": bool(example),

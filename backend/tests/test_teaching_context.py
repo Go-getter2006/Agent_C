@@ -307,24 +307,3 @@ def test_homework_reply_is_grounded_in_the_failing_case_and_the_code(demo):
         assert "2500000001" not in prompt                   # 不带学号
     finally:
         llm.set_backend(None)
-
-
-def test_failure_notice_reports_judged_facts_without_template_diagnosis(demo):
-    """提交提醒只报真实逐组结果，不拿检查方向模板冒充已读过评测的分析。"""
-    from app.chat import proactive
-    from app.xdoj.assemble import assemble_submission
-
-    sid = demo["server_id"]
-    with db.session_scope() as s:
-        sub = s.get(m.Submission, (sid, 537200))
-        blocks = proactive._failure_blocks(s, sub, 2)
-        text = "\n".join(b["text"] for b in blocks if b["t"] == "p")
-        assert text.startswith("你的第 2 次提交没有通过（5 组过 3 组）。")
-        assert "2 组" in text and "全是负数" not in text and "边界条件" not in text and "核对读入" not in text
-        assert not any(b["t"] == "code" for b in blocks)
-        for case in assemble_submission(s, sid, 537200)["testCases"]:
-            for value in (case.get("standardInput"), case.get("standardOutput"), case.get("programOutput")):
-                if value and len(value.strip()) > 2:
-                    assert value.strip() not in text
-        ce = proactive._failure_blocks(s, s.get(m.Submission, (sid, 537199)), 1)[0]["text"]
-        assert ce.startswith("你的第 1 次提交编译没有通过。") and ce.count("编译没有通过") == 1

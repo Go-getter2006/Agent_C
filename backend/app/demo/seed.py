@@ -235,6 +235,8 @@ def _run_timeline(server_id: int, now: dt.datetime, with_story: bool) -> None:
                 if with_story and sub.user_id == uid and sub.problem_id == 406:
                     sub.notice_eligible = True
                 pipeline.process_submission(s, server_id, payload, now=at + dt.timedelta(seconds=30))
+                from .notices import add as demo_notice
+                demo_notice(s, sub, at + dt.timedelta(seconds=30))
             else:
                 payload(s, at)
     # 九天前那个卡点进了复习，现在已经到期：复习页和学情页“接下来做什么”里会出现

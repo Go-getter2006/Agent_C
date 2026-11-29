@@ -109,7 +109,7 @@ _pending: list[dict] = []
 _pending_lock = threading.Lock()
 _CHAT_PURPOSES = frozenset({"reply", "reflect_reply", "retro_reply", "retro_compare",
                             "knowledge_reply", "knowledge_search", "reply_probe", "plan_guide",
-                            "summary_compare", "quiz_recap"})
+                            "summary_compare", "quiz_recap", "proactive_reply"})
 
 
 def _record(prompt_id: str, ok: bool, attempts: int, started: float, tin: int, tout: int, error: str = "",

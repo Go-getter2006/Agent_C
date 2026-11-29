@@ -15,7 +15,8 @@ def classes(tmp_path, monkeypatch):
     # 后台线程和 HTTP 请求各用自己的连接，模拟正式环境，而非共用内存 SQLite 的单一连接。
     engine = db.init_engine("sqlite:///" + str(tmp_path / "courses.db"))
     db.create_all()
-    now = db.now()
+    # 固定在周中，避免周一凌晨的“1 小时前”落到上周而让周统计断言随机失败。
+    now = dt.datetime(2026, 11, 25, 4, 0, tzinfo=db.UTC)
     monkeypatch.setattr(db, "now", lambda: now)
     with db.session_scope() as s:
         users = {role: m.User(role=role, login_name=f"parity-{role}", display_name=role)

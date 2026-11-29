@@ -120,6 +120,31 @@ ANALYZE = ("intent 只能取", {"intent": "DEBUG", "skillCode": "", "hasAttempt"
 REPLY = ("这次的任务", {"before": "先看看第 10 行的初值。"})
 
 
+def test_proactive_analysis_receives_full_evidence_and_student_context(demo):
+    from app.chat import notices
+    from app.xdoj.assemble import assemble_submission
+    seen = {}
+    llm.set_backend(_capture(seen, [("刚取得的失败提交", {"before": "先核对最值初值与题目允许的范围。"})]))
+    try:
+        with db.session_scope() as s:
+            sid = demo["server_id"]
+            sub = s.get(m.Submission, (sid, 537200))
+            evidence = assemble_submission(s, sid, sub.submission_id)
+            content = notices.generate(s, sub, db.now())
+    finally:
+        llm.set_backend(None)
+    prompt = seen["刚取得的失败提交"][0]
+    assert "他在这个知识点上的情况" in prompt or "他的学情" in prompt
+    assert "【题目】" in prompt and "【第 1 次提交】" in prompt
+    for case in evidence["testCases"]:
+        if case["passed"] is False:
+            for key in ("standardInput", "standardOutput", "programOutput"):
+                if case[key] is not None:
+                    assert json.dumps(case[key], ensure_ascii=False) in prompt
+    assert UID not in prompt and NAME not in prompt
+    assert content["proactive"]["source"] == "llm"
+
+
 def test_reply_and_analysis_read_the_conversation_with_code(demo):
     seen: dict = {}
     llm.set_backend(_capture(seen, [ANALYZE, REPLY]))

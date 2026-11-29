@@ -33,6 +33,7 @@ def maintain_mastery() -> int:
 _last: dict[str, float] = {}
 EVERY = {"rounds": 60.0, "assess": 10.0, "pdftext": 60.0, "labels": 60.0, "quizprep": 15.0, "graph_refresh": 30.0}
 EVERY["portrait"] = 30.0
+EVERY["notices"] = 2.0
 
 
 def _due(name: str) -> bool:
@@ -45,6 +46,23 @@ def _due(name: str) -> bool:
 
 _review_worker: threading.Thread | None = None
 _portrait_worker: threading.Thread | None = None
+_notice_worker: threading.Thread | None = None
+
+
+def schedule_notices() -> None:
+    """同步只入队，主动分析独立执行；页面和 XDOJ 抓取不等待模型。"""
+    global _notice_worker
+    if (_notice_worker is not None and _notice_worker.is_alive()) or not _due("notices"):
+        return
+    def run():
+        from .chat import notices
+        try:
+            if notices.run_pending():
+                _last["notices"] = -1e9
+        except Exception:
+            log.exception("主动分析后台任务失败")
+    _notice_worker = threading.Thread(target=run, name="failure-notice", daemon=True)
+    _notice_worker.start()
 
 
 def schedule_portraits() -> None:

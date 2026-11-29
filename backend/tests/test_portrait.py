@@ -59,6 +59,9 @@ def test_page_never_calls_model_and_persists_deduplicated_queue(demo, monkeypatc
 
 
 def test_equal_source_reuses_cloud_result_and_worker_limits_each_response_to_one_code(demo, monkeypatch):
+    # Monday 01:00 must be in the past for the current-week portrait assertion.
+    now = db.now().astimezone(db.BEIJING).replace(hour=12, minute=0, second=0, microsecond=0).astimezone(db.UTC)
+    monkeypatch.setattr(db, "now", lambda: now)
     calls=[]
     def generate(purpose, system, user, validate, **kw):
         inputs={item["id"]:item for item in json.loads(user)["items"]}
