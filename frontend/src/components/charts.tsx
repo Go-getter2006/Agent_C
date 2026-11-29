@@ -155,9 +155,10 @@ interface LineProps {
   format?: (v: number) => string;
   lowerIsBetter?: boolean;
   interactive?: boolean;
+  tooltipExtra?: (index: number) => ReactNode;
 }
 
-export function LineChart({ labels, series, height = 200, min = 0, max: maxIn, unit = "", label, format = fmtNum, interactive = false }: LineProps) {
+export function LineChart({ labels, series, height = 200, min = 0, max: maxIn, unit = "", label, format = fmtNum, interactive = false, tooltipExtra }: LineProps) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const [hidden, setHidden] = useState<string[]>([]);
@@ -203,6 +204,7 @@ export function LineChart({ labels, series, height = 200, min = 0, max: maxIn, u
             <b className="num">{s.values[hover] === null ? "没有数据" : `${format(s.values[hover]!)}${unit}`}</b>
           </div>
         ))}
+        {tooltipExtra?.(hover)}
       </>
     ),
   };

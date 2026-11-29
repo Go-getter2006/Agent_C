@@ -98,6 +98,7 @@ export const api = {
   review: () => get<ReviewPage>("/api/review"),
   startReview: (id: number) => post<ReviewCurrent>(`/api/review/${id}/start`),
   requestReview: (id: number) => post<ReviewCurrent>(`/api/review/${id}/request`),
+  requestErrorReview: (labelId: number) => post<ReviewCurrent>(`/api/review/from-error/${labelId}/request`),
   reviewAttempts: () => get<{ attempts: ReviewAttemptRow[] }>("/api/review/attempts"),
   reviewAttempt: (id: number) => get<{ attemptId: number; title: string; time: string; quiz: QuizView }>(`/api/review/attempts/${id}`),
   reviewTurns: (id: number) => get<{ turns: ReviewTurn[] }>(`/api/review/${id}/discussion`),

@@ -453,6 +453,27 @@ def test_quiz_generation_gets_error_names_level_and_his_own_mistake(demo):
     assert UID not in prompt and NAME not in prompt
 
 
+def test_review_from_error_prompt_uses_selected_error_and_source(demo):
+    seen: dict = {}
+    llm.set_backend(_capture(seen, [("检验小题", {})]))
+    try:
+        with db.session_scope() as s:
+            label = s.scalars(select(m.SubmissionLabel).join(m.Submission,
+                (m.Submission.server_id == m.SubmissionLabel.server_id) &
+                (m.Submission.submission_id == m.SubmissionLabel.submission_id)).where(
+                m.Submission.user_id == UID, m.SubmissionLabel.skill_code == "C06.03.02",
+                m.SubmissionLabel.is_current.is_(True), m.SubmissionLabel.confidence >= .5,
+                m.SubmissionLabel.line.is_not(None))).first()
+            plan = quizgen.make_plan(s, UID, label.skill_code, "review", focus_label=label)
+            quizgen.from_llm(s, plan, random.Random(1))
+    finally:
+        llm.set_backend(None)
+    prompt = seen["检验小题"][0]
+    assert error_name(plan.target_error) in _section(prompt, "本次唯一复习重点")
+    assert "| " in _section(prompt, "他以前在这里写错的地方（只参考易错点，不照抄、不复用原题）")
+    assert plan.target_error not in prompt and UID not in prompt and NAME not in prompt
+
+
 def test_understanding_assessment_sees_the_quoted_code(demo):
     with db.session_scope() as s:
         rnd = s.scalars(select(m.ChatRound).where(m.ChatRound.user_id == UID, m.ChatRound.problem_id == 406)

@@ -1,15 +1,11 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowUpRight,ChevronRight,Search,X} from 'lucide-react';
+import {ArrowUpRight,ChevronRight,X} from 'lucide-react';
 import {CodeBlock} from './ui';
-import {KnowledgeTile} from './KnowledgeTile';
+import {KnowledgeDetails} from './KnowledgeDetails';
 import {MasteryOverview as Mastery} from './MasteryRings';
 import {shortTime} from '../lib/time';
 import type {KnowledgeItem,LearningPortraitData,PortraitDimension,PortraitRecord} from '../types';
 
-const LEVELS=['已掌握','基本掌握','待加强','未练习'];
-const LEVEL_COLORS=['var(--portrait-mastered)','var(--portrait-basic)','var(--portrait-weak)','var(--portrait-none)'];
-const knownLevel=(kp:KnowledgeItem)=>LEVELS.includes(kp.level)?kp.level:'未练习';
-const pointColour=(kp:KnowledgeItem)=>{const index=LEVELS.indexOf(knownLevel(kp)),base=LEVEL_COLORS[index];if(kp.degree==null||index===3)return base;const floor=index===0?75:index===1?50:0,ceiling=index===0?100:index===1?75:50;const amount=40+60*Math.max(0,Math.min(1,(kp.degree-floor)/(ceiling-floor)));return `color-mix(in srgb, ${base} ${amount}%, var(--surface))`;};
 const centre={x:205,y:174},radius=127;
 function point(i:number,value:number,n=6){const a=-Math.PI/2+i*2*Math.PI/n;return{x:centre.x+Math.cos(a)*radius*value,y:centre.y+Math.sin(a)*radius*value};}
 function line(values:(number|null)[],close=false){
@@ -20,7 +16,7 @@ function line(values:(number|null)[],close=false){
  return out+(complete&&close?'Z':'');
 }
 function axisLabel(i:number,name:string,n:number){const p=point(i,1.27,n);return <text x={p.x} y={p.y} dy={i===0?-2:i===n/2?12:5} textAnchor={i===0||i===n/2?'middle':i<n/2?'start':'end'} className="portrait-axis-label">{name}</text>;}
-type Panel={title:string;records?:PortraitRecord[];facts?:PortraitDimension['facts'];points?:KnowledgeItem[];dimension?:PortraitDimension;dimensions?:PortraitDimension[]};
+type Panel={title:string;records?:PortraitRecord[];facts?:PortraitDimension['facts'];points?:KnowledgeItem[];allPoints?:boolean;dimension?:PortraitDimension;dimensions?:PortraitDimension[]};
 function Header({title,sub,action}:{title:string;sub:string;action?:React.ReactNode}){return <header className="portrait-head"><div><h2>{title}</h2><p>{sub}</p></div>{action}</header>;}
 
 function Radar({dimensions,history,currentLabel='本周表现',onSelect}:{dimensions:PortraitDimension[];history?:boolean;currentLabel?:string;onSelect:(dimension:PortraitDimension)=>void}){
@@ -40,16 +36,25 @@ function Radar({dimensions,history,currentLabel='本周表现',onSelect}:{dimens
 }
 
 export default function LearningPortrait({data,knowledge,onPractice}:{data:LearningPortraitData;knowledge:{topic:string;items:KnowledgeItem[]}[];onPractice?:(key:string)=>void}){
- const [panel,setPanel]=useState<Panel|null>(null),[period,setPeriod]=useState<'week'|'all'>('week'),[search,setSearch]=useState(''),[limit,setLimit]=useState(6);
+ const [panel,setPanel]=useState<Panel|null>(null),[period,setPeriod]=useState<'week'|'all'>('week'),[limit,setLimit]=useState(6);
  const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLElement|null>(null);
  const points=useMemo(()=>knowledge.flatMap(g=>g.items),[knowledge]);
- const open=(next:Panel)=>{trigger.current=document.activeElement as HTMLElement;setSearch('');setLimit(6);setPanel(next);};
+ const open=(next:Panel)=>{trigger.current=document.activeElement as HTMLElement;setLimit(6);setPanel(next);};
  const close=()=>{dialog.current?.close();setPanel(null);trigger.current?.focus({preventScroll:true});};
  useEffect(()=>{if(panel&&!dialog.current?.open)dialog.current?.showModal();},[panel]);
  const mis=data.misconceptions,style=data.style;
  const records=mis.records.filter(r=>period==='all'||r.time!==null&&r.time>=mis.weekStart);
  const counts=mis.patterns.map(p=>mis.domains.map(d=>records.filter(r=>r.pattern===p.id&&r.domain===d)));
- const heat=(n:number)=>n===0?'var(--surface)':`var(--portrait-heat-${Math.min(5,n)})`;
+ const maxHeat=Math.max(0,...counts.flatMap(row=>row.map(items=>items.length)));
+ const heat=(n:number)=>n===0?'var(--surface)':`color-mix(in srgb, var(--portrait-heat-5) ${100*n/(maxHeat||1)}%, var(--surface))`;
+ const endpoint=getComputedStyle(document.documentElement).getPropertyValue('--portrait-heat-5').trim();
+ const end=/^#[0-9a-f]{6}$/i.test(endpoint)?[1,3,5].map(i=>parseInt(endpoint.slice(i,i+2),16)):null;
+ const heatText=(n:number)=>{
+  const t=n/(maxHeat||1);
+  if(!end)return t>.7?'var(--on-dark)':'var(--ink)';
+  const rgb=end.map(c=>(255+(c-255)*t)/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+  return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]>.179?'var(--portrait-heat-ink)':'var(--on-dark)';
+ };
  const inspect=(d:PortraitDimension,dimensions:PortraitDimension[])=>open({title:d.name,dimension:d,dimensions});
  const selected=panel?.dimension,shownRecords=selected?.records||panel?.records,shownFacts=selected?.facts||panel?.facts;
  const analysis=data.analysis;
@@ -59,16 +64,16 @@ export default function LearningPortrait({data,knowledge,onPractice}:{data:Learn
   <Mastery points={points} open={open}/>
   <section className="card portrait-card portrait-misconceptions"><Header title="误区分布" sub="提交错误与复习误判，集中在哪些知识上" action={<div className="portrait-period" aria-label="误区统计范围">{(['week','all'] as const).map(p=><button key={p} aria-pressed={period===p} onClick={()=>setPeriod(p)}>{p==='week'?'本周':'本学期'}</button>)}</div>}/>
    <div className="portrait-matrix-caption">{records.length?`记录到 ${records.length} 条相关问题`:'当前范围暂无已记录的问题'}</div>
-   <div className="portrait-matrix-scroll"><table className="portrait-matrix"><caption className="sr-only">误区类别与知识领域，数字为记录次数，点选查看依据</caption><thead><tr><th>误区类别</th>{mis.domains.map(d=><th key={d}>{d}</th>)}</tr></thead><tbody>{mis.patterns.map((p,r)=><tr key={p.id}><th scope="row">{p.name}</th>{mis.domains.map((d,c)=>{const entries=counts[r][c],observed=mis.observed.includes(d);return <td key={d}><button type="button" className={entries.length>=4?'portrait-heat-strong':observed?'':'portrait-unobserved'} style={{background:heat(entries.length)}} aria-label={`${p.name}，${d}，${observed?entries.length+' 条记录':'暂无观察'}`} onClick={()=>open({title:d+' · '+p.name,records:entries})} onKeyDown={e=>{const delta=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:e.key==='ArrowDown'?mis.domains.length:e.key==='ArrowUp'?-mis.domains.length:e.key==='Home'?-c:e.key==='End'?mis.domains.length-c-1:0;if(delta){e.preventDefault();const all=[...e.currentTarget.closest('tbody')!.querySelectorAll<HTMLButtonElement>('td button')],index=r*mis.domains.length+c,target=all[Math.max(0,Math.min(all.length-1,index+delta))];target?.focus({preventScroll:true});target?.scrollIntoView({block:'nearest',inline:'nearest'});}}}>{observed?entries.length:'—'}</button></td>;})}</tr>)}</tbody></table></div>
-   <footer className="portrait-footer"><div className="portrait-heat-legend"><span>次数</span>{[0,1,2,3,4,5].map(n=><span key={n}><i style={{background:heat(n)}}/>{n===5?'5+':n}</span>)}</div><span>点选格子查看记录</span></footer>
+   <div className="portrait-matrix-scroll"><table className="portrait-matrix"><caption className="sr-only">误区类别与知识领域，数字为记录次数，点选查看依据</caption><thead><tr><th>误区类别</th>{mis.domains.map(d=><th key={d}>{d}</th>)}</tr></thead><tbody>{mis.patterns.map((p,r)=><tr key={p.id}><th scope="row">{p.name}</th>{mis.domains.map((d,c)=>{const entries=counts[r][c],observed=mis.observed.includes(d);return <td key={d}><button type="button" className={entries.length>=4?'portrait-heat-strong':observed?'':'portrait-unobserved'} style={{background:heat(entries.length),color:observed?heatText(entries.length):'var(--ink-3)'}} aria-label={`${p.name}，${d}，${observed?entries.length+' 条记录':'暂无观察'}`} onClick={()=>open({title:d+' · '+p.name,records:entries})} onKeyDown={e=>{const delta=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:e.key==='ArrowDown'?mis.domains.length:e.key==='ArrowUp'?-mis.domains.length:e.key==='Home'?-c:e.key==='End'?mis.domains.length-c-1:0;if(delta){e.preventDefault();const all=[...e.currentTarget.closest('tbody')!.querySelectorAll<HTMLButtonElement>('td button')],index=r*mis.domains.length+c,target=all[Math.max(0,Math.min(all.length-1,index+delta))];target?.focus({preventScroll:true});target?.scrollIntoView({block:'nearest',inline:'nearest'});}}}>{observed?entries.length:'—'}</button></td>;})}</tr>)}</tbody></table></div>
+   <footer className="portrait-footer"><div className="portrait-heat-scale" aria-label={`颜色范围：0 至 ${maxHeat} 次`}><span>0</span><i style={{background:maxHeat?'linear-gradient(90deg,var(--surface),var(--portrait-heat-5))':'var(--surface)'}}/><span>{maxHeat} 次</span></div><span>点选格子查看记录</span></footer>
   </section>
   <section className="card portrait-card"><Header title="代码风格" sub="本周表现与本学期的历史范围" action={<span className="portrait-date">{style.shownWeek?style.shownWeek.slice(5).replace('-','.'):'暂无代码'}</span>}/><Radar dimensions={style.dimensions} history currentLabel={style.isCurrent?'本周表现':'最近一周'} onSelect={d=>inspect(d,style.dimensions)}/><footer className="portrait-footer"><span>{style.shownWeek?(style.isCurrent?'本周':'最近一周')+' '+style.count+' 道题':'还没有可分析的代码'}{status?' · '+status:''}</span><button onClick={()=>inspect(style.dimensions[0],style.dimensions)}>查看表现与建议<ArrowUpRight size={12}/></button></footer></section>
  </div>
- <dialog ref={dialog} className="portrait-dialog" aria-labelledby="portrait-dialog-title" onCancel={e=>{e.preventDefault();close();}}><header><div><span>学情依据</span><h2 id="portrait-dialog-title">{selected?.name||panel?.title}</h2></div><button className="icon-btn" aria-label="关闭学情依据" onClick={close}><X size={20}/></button></header><div className="portrait-dialog-body">
+ <dialog ref={dialog} className={"portrait-dialog"+(panel?.points?" knowledge-dialog":"")} aria-labelledby="portrait-dialog-title" onCancel={e=>{e.preventDefault();close();}}><header><div><span>学情依据</span><h2 id="portrait-dialog-title">{selected?.name||panel?.title}</h2></div><button className="icon-btn" aria-label="关闭学情依据" onClick={close}><X size={20}/></button></header><div className="portrait-dialog-body">
   {panel?.dimensions&&<div className="portrait-detail-tabs" aria-label="选择查看的维度">{panel.dimensions.map(d=><button key={d.id} aria-pressed={selected?.id===d.id} onClick={()=>{setLimit(6);setPanel({...panel,dimension:d});}}>{d.name}</button>)}</div>}
   {selected&&<div className="portrait-detail-overview"><b>{selected.value===null?(selected.records.length?'暂无适用评分':'分析尚未完成'):selected.state||(selected.value>=.75?'较规范':selected.value>=.5?'基本规范':'待改进')}</b><span>{selected.count?`来自 ${selected.count} 项实际记录`:selected.records.length?`来自 ${selected.records.length} 条记录的分析说明`:status||'目前没有可评估的记录'}</span></div>}
   {shownFacts&&shownFacts.length>0&&<div className="portrait-evidence-facts">{shownFacts.map(f=><div key={f.label}><span>{f.label}</span><b>{f.d?`${f.n} / ${f.d}`:'暂无记录'}</b></div>)}</div>}
-  {panel?.points&&<><label className="portrait-search"><Search size={14}/><input aria-label="搜索知识点卡片" placeholder="搜索知识点" value={search} onChange={e=>setSearch(e.target.value)}/></label><div className="kp-grid">{panel.points.filter(k=>!search||k.name.includes(search)).map(k=><div key={k.id||k.name}><KnowledgeTile kp={k} onPractice={onPractice}/>{k.degree!=null&&<div className="portrait-point-degree"><span>掌握程度</span><span><i style={{width:k.degree+'%',background:pointColour(k)}}/></span><b>{k.degree}</b></div>}</div>)}</div></>}
+  {panel?.points&&<KnowledgeDetails key={panel.title} groups={knowledge.map(group=>({...group,items:group.items.filter(k=>panel.allPoints||panel.points!.some(p=>(p.id||p.name)===(k.id||k.name)))}))} onPractice={onPractice?key=>{close();onPractice(key);}:undefined}/>}
   {shownRecords?.length===0&&<p className="note">{status||'目前还没有可展示的分析记录。'}</p>}
   {shownRecords?.slice(0,limit).map((record,i)=><article className="portrait-record" key={i}>
    <div><strong>{record.title||record.problem?.title||record.source}</strong><small>{record.source}{record.time?' · '+shortTime(record.time):''}</small></div>

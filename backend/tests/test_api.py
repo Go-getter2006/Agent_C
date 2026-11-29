@@ -262,7 +262,8 @@ def test_progress_page(client):
     covered = [i for g in p["knowledge"] for i in g["items"] if i["covered"]]
     assert 15 < len(covered) < 65
     errs = {e["name"]: e for e in p["errors"]}
-    assert 3 <= len(p["errors"]) <= 5
+    assert len(p["errors"]) >= 3
+    assert all(e["problemCount"] <= e["count"] and e["action"]["labelId"] > 0 for e in p["errors"])
     assert errs["变量没给合适的初值就使用"]["status"] == "改正后又出现" and errs["变量没给合适的初值就使用"]["count"] == 3
     assert errs["缺分号或括号、花括号不匹配"]["status"] == "已改正"
     assert errs["数组开小了"]["status"] == "还没解决"

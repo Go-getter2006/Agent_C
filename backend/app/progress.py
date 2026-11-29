@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 from . import catalog, db, kpdesc, mastery, review
 from . import models as m
 from .labeling.labeler import current_problem_label, preload_problem_labels
-from .taxonomy import (KNOWLEDGE_POINTS, LEVEL_BASIC, LEVEL_MASTERED, LEVEL_NONE, LEVEL_SEGMENTS, LEVEL_WEAK, TOPICS,
+from .taxonomy import (KNOWLEDGE_POINTS, LEVEL_BASIC, LEVEL_MASTERED, LEVEL_NONE, LEVEL_SEGMENTS, LEVEL_WEAK, SKILLS, TOPICS,
                        course_of, error_name, kp_of_skill)
 
+TREND_VERSION = "oj-first-1"
 
 def level_view(level: str) -> dict:
     return {"level": level, "segments": LEVEL_SEGMENTS.get(level, 0)}
@@ -135,8 +136,8 @@ def knowledge_block(snap: Snapshot) -> list[dict]:
     return [{"topic": topic, "items": items} for topic, items in groups.items()]
 
 
-def error_block(snap: Snapshot, days: int = 30, top: int = 5) -> list[dict]:
-    """我的常见错误：最近 30 天最多的几种，名称、次数、最近一次在哪道题、状态。"""
+def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[dict]:
+    """最近 30 天可信错误标注，按类型汇总；复习入口引用最近一次真实标注。"""
     since = snap.now - dt.timedelta(days=days)
     labels_by_sub = defaultdict(list)
     for lab in snap.s.scalars(select(m.SubmissionLabel).join(m.Submission,
@@ -144,7 +145,7 @@ def error_block(snap: Snapshot, days: int = 30, top: int = 5) -> list[dict]:
             (m.Submission.submission_id == m.SubmissionLabel.submission_id)).where(
                 m.Submission.user_id == snap.user_id, m.SubmissionLabel.is_current.is_(True))):
         labels_by_sub[lab.server_id, lab.submission_id].append(lab)
-    occurrences: dict[str, list[tuple[dt.datetime, tuple[int, int], bool]]] = {}
+    occurrences: dict[str, list[tuple[dt.datetime, tuple[int, int], bool, int]]] = {}
     for key, subs in snap.subs.items():
         coded: list[tuple[m.Submission, set[str] | None]] = []
         for sub in subs:
@@ -153,18 +154,30 @@ def error_block(snap: Snapshot, days: int = 30, top: int = 5) -> list[dict]:
                 continue
             labels = labels_by_sub[sub.server_id, sub.submission_id]
             # 置信度低于 0.5 的标注照样保存，但不用于学生端显示
-            codes = {lab.error_code for lab in labels if lab.confidence >= 0.5 and lab.error_code != "OT99"}
+            codes = {lab.error_code for lab in labels if lab.confidence >= 0.5 and lab.error_code != "OT99"
+                     and lab.skill_code in SKILLS and course_of(lab.skill_code) == snap.course
+                     and sub.judgement not in ("PENDING", "UNKNOWN", "")}
             coded.append((sub, codes or None))  # None：还没标，看不出改没改
         for i, (sub, codes) in enumerate(coded):
             if not codes or not sub.submit_time:
                 continue
             for code in codes:
-                # 已改正：同一道题后面的提交通过了，或者后面的提交里不再有这种错误
-                fixed = any(later is not None and code not in later for _s, later in coded[i + 1:])
-                occurrences.setdefault(code, []).append((sub.submit_time, key, fixed))
+                # 标签消失不等于改正。通过可确认；编译类还有后续已进入运行评测这一直接证据。
+                fixed = any(later.judgement == "AC" or (
+                    code.startswith("CE") and sub.judgement == "CE" and
+                    later.judgement in ("WA", "PE", "RE", "TLE", "MLE", "OLE"))
+                    for later, _codes in coded[i + 1:])
+                occurrences.setdefault(code, []).append((sub.submit_time, key, fixed, sub.submission_id))
+    from .portrait import category
+
+    reviews = [r for r in snap.s.scalars(select(m.ReviewItem).where(
+        m.ReviewItem.user_id == snap.user_id, m.ReviewItem.state == "active")).all()
+        if course_of(r.skill_code) == snap.course and (
+            r.origin_server_id is None or r.origin_problem_id is None or
+            (r.origin_server_id, r.origin_problem_id) in snap.info)]
     rows = []
     for code, occ in occurrences.items():
-        occ.sort()
+        occ.sort(key=lambda o: (o[0], o[3], o[1]))
         recent = [o for o in occ if o[0] >= since]
         if not recent:
             continue
@@ -175,10 +188,24 @@ def error_block(snap: Snapshot, days: int = 30, top: int = 5) -> list[dict]:
             status = "改正后又出现"
         else:
             status = "还没解决"
+        last_sub = next((sub for sub in snap.subs[last[1]] if sub.submission_id == last[3]), None)
+        matched = sorted((lab for lab in labels_by_sub[last[1][0], last_sub.submission_id]
+                          if lab.error_code == code and lab.confidence >= .5 and lab.skill_code in SKILLS
+                          and course_of(lab.skill_code) == snap.course),
+                         key=lambda lab: (lab.role != "primary", -lab.confidence, lab.id)) if last_sub else []
+        evidence = matched[0] if matched else None
+        skill = evidence.skill_code if evidence else ""
+        kp = kp_of_skill(skill) if skill else ""
+        candidates = sorted((r for r in reviews if skill and r.skill_code == skill),
+                            key=lambda r: (r.attempt_id is None, r.due_at, r.id))
+        action = {"labelId": evidence.id, "reviewId": candidates[0].id if candidates else None,
+                  "title": "复习：" + KNOWLEDGE_POINTS.get(kp, "相关知识")} if evidence else None
         rows.append({"name": error_name(code, student_facing=True), "count": len(recent),
                      "last": snap.problem_view(last[1]), "lastTime": last[0].isoformat(), "status": status,
+                     "problemCount": len({o[1] for o in recent}), "knowledge": KNOWLEDGE_POINTS.get(kp, ""),
+                     "domain": category(kp, snap.course) if kp else "其他", "action": action,
                      "_code": code, "_key": last[1]})
-    rows.sort(key=lambda r: (-r["count"], -dt.datetime.fromisoformat(r["lastTime"]).timestamp()))
+    rows.sort(key=lambda r: (r["status"] == "已改正", -r["count"], -dt.datetime.fromisoformat(r["lastTime"]).timestamp()))
     return rows[:top]
 
 
@@ -204,17 +231,31 @@ def activity_block(snap: Snapshot) -> dict:
     weeks = []
     for i in range(7, -1, -1):
         start, end = monday - dt.timedelta(weeks=i), monday - dt.timedelta(weeks=i - 1)
-        n_subs = n_pass = 0
+        n_subs = n_pass = first_tried = first_passed = 0
+        domains: dict[str, dict] = {}
         for k in tried:
             subs = snap.subs[k]
             n_subs += sum(1 for x in subs if x.submit_time and start <= x.submit_time < end)
             first_ac = next((x for x in subs if x.judgement == "AC"), None)
             if first_ac is not None and first_ac.submit_time and start <= first_ac.submit_time < end:
                 n_pass += 1
+            # 先找真正首交；未知结果不算失败，也不能用第二次提交替代。
+            first = min(subs, key=lambda sub: (sub.submit_time or dt.datetime.min.replace(tzinfo=db.UTC), sub.submission_id))
+            if first.submit_time and start <= first.submit_time < end and first.judgement not in ("PENDING", "UNKNOWN", ""):
+                from .portrait import category
+
+                domain = category(kp_of_skill(snap.skills[k][0]), snap.course) if snap.skills[k] else "其他"
+                counts = domains.setdefault(domain, {"tried": 0, "passed": 0})
+                counts["tried"] += 1
+                counts["passed"] += int(first.judgement == "AC")
+                first_tried += 1
+                first_passed += int(first.judgement == "AC")
         label = "本周" if i == 0 else "上周" if i == 1 else f"{start.month}/{start.day}"
-        weeks.append({"label": label, "start": start.date().isoformat(), "submissions": n_subs, "passed": n_pass})
+        weeks.append({"label": label, "start": start.date().isoformat(), "submissions": n_subs, "passed": n_pass,
+                      "firstTried": first_tried, "firstPassed": first_passed, "domains": domains})
     return {
         "homeworks": homeworks,
+        "firstVersion": TREND_VERSION,
         "tried": len(tried),
         "passed": sum(1 for k in tried if snap.passed(k)),
         "avgToPass": round(sum(tries) / len(tries), 1) if tries else None,

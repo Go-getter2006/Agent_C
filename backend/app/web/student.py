@@ -786,6 +786,23 @@ def review_attempt(attempt_id: int, user: m.User = Depends(student), s: Session 
             "time": (a.finished_at or a.created_at).isoformat(), "quiz": view}
 
 
+@router.post("/review/from-error/{label_id}/request")
+def review_error_request(label_id: int, user: m.User = Depends(student), s: Session = Depends(get_session)) -> dict:
+    try:
+        item, attempt, resumed = review.request_error(s, user.student_id, label_id, user.course)
+    except review.RequestError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    s.add(m.UiEvent(user_id=user.student_id, kind="review_start", target=str(item.id), course=user.course))
+    q = s.get(m.QuizItem, attempt.item_id)
+    label = s.get(m.SubmissionLabel, label_id)
+    sub = s.get(m.Submission, (label.server_id, label.submission_id))
+    info = catalog.problem_info(s, sub.server_id, sub.problem_id)
+    lead = ("你在这个知识点有一道未完成的复习题，先接着这道做。" if resumed else
+            f"针对你在「{info.title}」里的这个易错点，换一道小题试试。")
+    return {"itemId": item.id, "title": KNOWLEDGE_POINTS.get(kp_of_skill(item.skill_code), "复习题"),
+            "lead": lead, "quiz": quiz.view(s, attempt)}
+
+
 @router.post("/review/{item_id}/request")
 def review_request(item_id: int, user: m.User = Depends(student), s: Session = Depends(get_session)) -> dict:
     """复习安排里点了“去复习”：马上给这一项出一道题（不等到期、不受每天两道的限制，一天有上限）。"""

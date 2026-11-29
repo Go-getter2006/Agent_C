@@ -42,7 +42,7 @@ from sqlalchemy.orm import Session
 
 from . import accounts, catalog, config, db, mastery
 from . import models as m
-from .taxonomy import LEVEL_WEAK, KNOWLEDGE_POINTS, course_of, kp_of_skill, skill_name
+from .taxonomy import LEVEL_WEAK, KNOWLEDGE_POINTS, SKILLS, course_of, kp_of_skill, skill_name
 
 ACTIVE = "active"
 GRADUATED = "graduated"
@@ -425,7 +425,7 @@ def prepared_attempt(s: Session, user_id: str, item_id: int, at: dt.datetime | N
 
 
 def start(s: Session, user_id: str, item_id: int, at: dt.datetime | None = None, course: str | None = None,
-          *, force: bool = False):
+          *, force: bool = False, focus_label: m.SubmissionLabel | None = None):
     """后台准备独立作答。已准备的作答复用，页面只调用 prepared_attempt。
     force：学生自己点了“去复习”，不等到期、不受每天两道的限制（request_now）。"""
     from . import quiz, quizgen
@@ -436,15 +436,22 @@ def start(s: Session, user_id: str, item_id: int, at: dt.datetime | None = None,
         return item, attempt
     if not force and item.id not in {d.id for d in due_items(s, user_id, at, course, candidates=True)}:
         return item, None
+    focus_sub = s.get(m.Submission, (focus_label.server_id, focus_label.submission_id)) if focus_label is not None else None
+    origin = (focus_sub.server_id, focus_sub.problem_id) if focus_sub is not None else (
+        (item.origin_server_id, item.origin_problem_id) if item.origin_problem_id else None)
     trace: dict = {}
     q = quizgen.generate(s, user_id, item.skill_code, "review",
-                         origin=(item.origin_server_id, item.origin_problem_id) if item.origin_problem_id else None,
-                         review_item=item, trace=trace)
+                         origin=origin,
+                         review_item=item, trace=trace, **({"focus_label": focus_label} if focus_label is not None else {}))
     if q is None:
         return item, None
     attempt = quiz.new_attempt(s, user_id, q, "review", at, review_item_id=item.id)
     _record_plan(s, user_id, course or course_of(item.skill_code), at, item, attempt, q, trace)
-    if item.trigger_at is not None:
+    if focus_sub is not None:
+        attempt.events = [{**attempt.events[0], "triggerAt": focus_sub.submit_time.isoformat() if focus_sub.submit_time else None,
+                           "triggerReason": "error_pick", "submissionId": focus_sub.submission_id,
+                           "serverId": focus_sub.server_id, "sourceLabel": focus_label.id, "phase": "self"}]
+    elif item.trigger_at is not None:
         attempt.events = [{**attempt.events[0], "triggerAt": item.trigger_at.isoformat(),
                            "triggerReason": item.origin, "submissionId": item.trigger_submission_id,
                            "serverId": item.origin_server_id,
@@ -457,7 +464,8 @@ class RequestError(ValueError):
     """学生点“去复习”出不了题：message 直接给学生看。"""
 
 
-def request_now(s: Session, user_id: str, item_id: int, course: str, at: dt.datetime | None = None):
+def request_now(s: Session, user_id: str, item_id: int, course: str, at: dt.datetime | None = None,
+                *, focus_label: m.SubmissionLabel | None = None):
     """学生在复习安排里点了“去复习”：马上给这一项出一道题（已经备好的直接用）。返回 (复习项, 作答)。
     不等到期、不受每天两道的限制，但一天最多 self_daily_cap 道。决策记录里记成学生自己选的。"""
     at = at or db.now()
@@ -468,21 +476,53 @@ def request_now(s: Session, user_id: str, item_id: int, course: str, at: dt.date
         done, _skills = _today_count(s, user_id, at, course)
         if done >= cfg()["self_daily_cap"]:
             raise RequestError(f"今天已经做了 {done} 道复习题，明天再接着做。")
-        item, attempt = start(s, user_id, item_id, at, course, force=True)
+        item, attempt = start(s, user_id, item_id, at, course, force=True, focus_label=focus_label)
         if attempt is None:
             raise RequestError("这一项暂时出不了题，过一会儿再试。")
     from . import decisions
 
     # 同一道题没做完又点了“继续”：还是这一次的选择，不再记一条
-    if s.scalar(select(m.DecisionLog.id).where(
-            m.DecisionLog.user_id == user_id, m.DecisionLog.kind == "review_pick", m.DecisionLog.rule == "student-pick",
-            m.DecisionLog.chosen == f"review:{item.id}", m.DecisionLog.ts >= attempt.created_at).limit(1)) is None:
+    rule = "student-error-pick-1" if focus_label is not None else "student-pick"
+    picks = s.scalars(select(m.DecisionLog).where(
+        m.DecisionLog.user_id == user_id, m.DecisionLog.kind == "review_pick", m.DecisionLog.rule == rule,
+        m.DecisionLog.chosen == f"review:{item.id}", m.DecisionLog.ts >= attempt.created_at)).all()
+    if not any(focus_label is None or (pick.context or {}).get("sourceLabel") == focus_label.id for pick in picks):
         st = mastery.skill_states(s, user_id, at=at, model="v2").get(item.skill_code)
+        q = s.get(m.QuizItem, attempt.item_id)
+        focus = {"sourceLabel": focus_label.id, "requestedError": focus_label.error_code,
+                 "actualError": q.error_code, "targetMatched": q.error_code == focus_label.error_code,
+                 "sourceServer": focus_label.server_id, "sourceSubmission": focus_label.submission_id} if focus_label is not None else {}
         decisions.record(s, user_id, course, "review_pick", [{**candidate_view(item, st, at), "rank": 1}],
-                         f"review:{item.id}", 1.0, context={"by": "student", "dueNow": item.due_at <= at},
+                         f"review:{item.id}", 1.0, context={"by": "student", "dueNow": item.due_at <= at, **focus},
                          ref={"reviewItem": item.id, "attempt": attempt.id, "quizItem": attempt.item_id},
-                         ts=at, rule="student-pick")
+                         ts=at, rule=rule)
     return item, attempt
+
+
+def request_error(s: Session, user_id: str, label_id: int, course: str, at: dt.datetime | None = None):
+    """从本人当前可信错误进入复习。精确到技能，不用同知识点的其他技能顶替。"""
+    at = at or db.now()
+    label = s.get(m.SubmissionLabel, label_id)
+    sub = s.get(m.Submission, (label.server_id, label.submission_id)) if label is not None else None
+    if (label is None or sub is None or sub.user_id != user_id or not label.is_current or
+            label.confidence < .5 or label.error_code == "OT99" or label.skill_code not in SKILLS or
+            not _in_course(label.skill_code, course) or sub.judgement in ("AC", "PENDING", "UNKNOWN", "") or
+            not catalog.is_visible(s, user_id, sub.server_id, sub.problem_id, course=course)):
+        raise RequestError("这条错误记录已更新或不可用，请回学情页重新选择。")
+    item = s.scalar(select(m.ReviewItem).where(m.ReviewItem.user_id == user_id,
+        m.ReviewItem.skill_code == label.skill_code).order_by(
+            (m.ReviewItem.state == ACTIVE).desc(), m.ReviewItem.attempt_id.is_not(None).desc(),
+            m.ReviewItem.due_at, m.ReviewItem.id))
+    if item is None:
+        # 显式选择补上缺失的复习项；读学情页不写队列，也不伪造一次新的遗忘。
+        item = enqueue(s, user_id, label.skill_code, "failed", sub.server_id, sub.problem_id,
+                       sub.submit_time or at, sub.submission_id)
+    elif item.state != ACTIVE:
+        # 主动复习已巩固的技能，保留原半衰期、连续成功和遗忘次数。
+        item.state, item.updated_at = ACTIVE, at
+    _item, pending = prepared_attempt(s, user_id, item.id, at, course)
+    item, attempt = request_now(s, user_id, item.id, course, at, focus_label=label)
+    return item, attempt, pending is not None
 
 
 def _record_plan(s: Session, user_id: str, course: str, at: dt.datetime, item: m.ReviewItem,
@@ -504,6 +544,8 @@ def _record_plan(s: Session, user_id: str, course: str, at: dt.datetime, item: m
                  "lapse": item.last_outcome in ("wrong", "lapse"), "notes": plan.notes,
                  "tried": trace.get("tried", []), "madeBy": trace.get("madeBy"), "source": q.source,
                  "itemCode": q.code, "plannedHasBug": plan.has_bug, "itemHasBug": q.has_bug,
+                 "requestedError": plan.target_error, "sourceLabel": plan.source_label_id,
+                 "targetMatched": not plan.target_error or q.error_code == plan.target_error,
                  # 出题器满足不了计划时会退而求其次（比如题库里这个技能没有有错的代码）：分析随机分配时要去掉这些
                  "planMet": plan.has_bug == q.has_bug, "skill": item.skill_code},
         ref={"reviewItem": item.id, "attempt": attempt.id, "quizItem": q.id}, ts=at)
