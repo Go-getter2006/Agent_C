@@ -78,7 +78,18 @@ def _http_backend(messages, json_mode: bool, max_tokens: int | None, temperature
         f"{base_url}/chat/completions", json=payload, timeout=60,
         headers={"Authorization": f"Bearer {config.DEEPSEEK_API_KEY}"})
     if resp.status_code != 200:
-        err = LLMUnavailable(f"大模型接口返回 {resp.status_code}")
+        # 只保存结构化的错误类型/参数名，不保存可能复述提示词、源码或凭证的原始报错正文。
+        try:
+            detail = resp.json().get("error") or {}
+        except (ValueError, AttributeError):
+            detail = {}
+        fields = []
+        if isinstance(detail, dict):
+            for key in ("type", "code", "param"):
+                value = str(detail.get(key) or "")
+                if re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,80}", value):
+                    fields.append(f"{key}={value}")
+        err = LLMUnavailable(f"大模型接口返回 {resp.status_code}" + ("（" + ", ".join(fields) + "）" if fields else ""))
         err.status = resp.status_code
         raise err
     data = resp.json()

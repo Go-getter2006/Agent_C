@@ -86,7 +86,6 @@ def _store_submission(s, ctx: SyncContext, row: ep.SubmissionRow, backfill: bool
         judgement_text=row.judgement_text, judgement=code, points=row.points, fetched_at=ctx.now())
     s.add(sub)
     s.flush()
-    proactive.on_failed_submission(s, sub, ctx.now())
     if code == "PENDING" or not row.judgement_text:
         enqueue(s, ctx.server_id, "pending_judge", row.submission_id, 1,
                 delay_seconds=config.SYNC["pending_judge_delays"][0], when=ctx.now())
@@ -175,7 +174,6 @@ def fetch_detail(ctx: SyncContext, submission_id: int, source_first: bool = Fals
         if code not in ("UNKNOWN", "PENDING"):
             sub = s.get(m.Submission, (ctx.server_id, submission_id))
             sub.judgement = code
-            proactive.on_failed_submission(s, sub, ctx.now())
         s.execute(update(m.Judge).where(
             m.Judge.server_id == ctx.server_id, m.Judge.submission_id == submission_id).values(is_latest=False))
         for j in judges:
@@ -248,6 +246,7 @@ def fetch_detail(ctx: SyncContext, submission_id: int, source_first: bool = Fals
             sub.judgement_text = list_text
         if latest.points is not None:
             sub.points = latest.points
+        proactive.on_failed_submission(s, sub, ctx.now())
         enqueue(s, ctx.server_id, "post_process", submission_id, 1 if code != "AC" else 2, when=ctx.now())
     ctx.bump("details")
     return "done"

@@ -11,8 +11,7 @@ from sqlalchemy.orm import Session
 from .. import accounts, catalog, config, db
 from .. import models as m
 from ..xdoj.assemble import source_text
-from .policy import Decision
-from .reply import HELP_ACTIONS, template, to_blocks
+from .reply import HELP_ACTIONS
 
 log = logging.getLogger("chat.proactive")
 
@@ -108,16 +107,16 @@ def _log_notice(s: Session, sub: m.Submission, chosen: str, now: dt.datetime, fe
 
 
 def _failure_blocks(s: Session, sub: m.Submission, attempt: int) -> list[dict]:
-    """主动消息给可以从当前评测确认的现象与检查方向。"""
-    from .context import for_submission
+    """评测通知只报告事实。诊断由学生提问后的模型负责，不拿模板冒充分析。"""
+    from collections import Counter
+    from ..taxonomy import JUDGEMENTS
+    from ..xdoj.assemble import assemble_submission
 
-    ctx = for_submission(s, sub, _course(s, sub.server_id))
+    evidence = assemble_submission(s, sub.server_id, sub.submission_id, include_problem_text=False)
     head = f"你的第 {attempt} 次提交" + ("编译没有通过。" if sub.judgement == "CE" else f"没有通过（{_grid_text(s, sub)}）。")
-    draft = template(ctx, Decision("R12", "H0", "甲", "diagnose"), "diagnose")
-    draft.before = head + draft.before
-    if sub.judgement == "CE":
-        draft.after = draft.after.removeprefix("编译没有通过。")
-    return to_blocks(draft, ctx)
+    failed = Counter(t.get("resultCode") for t in evidence["testCases"] if t.get("passed") is False)
+    detail = "；".join(f"{JUDGEMENTS.get(code, code or '未知结果')} {count} 组" for code, count in failed.items())
+    return [{"t": "p", "text": head + (f"未通过的评测：{detail}。" if detail else "")}]
 
 
 def on_failed_submission(s: Session, sub: m.Submission, now: dt.datetime | None = None) -> m.ChatMessage | None:
@@ -127,6 +126,17 @@ def on_failed_submission(s: Session, sub: m.Submission, now: dt.datetime | None 
         return None
     if sub.notice_eligible is None and (sub.submit_time is None or
             now - sub.submit_time > dt.timedelta(minutes=cfg()["recent_minutes"])):
+        return None
+    # 列表里的总结果先到，源码、逐组判定和失败输出后到。只在详情完成后通知，
+    # 不在列表刚同步时发布一条缺证据的“诊断”，也不等后台模型标注才能看到评测结果。
+    judge = s.scalar(select(m.Judge).where(m.Judge.server_id == sub.server_id,
+        m.Judge.submission_id == sub.submission_id, m.Judge.is_latest.is_(True)))
+    if sub.detail_status != "done" or judge is None or not _lines(s, sub):
+        _log_notice(s, sub, "skip:waiting_detail", now)
+        return None
+    if sub.judgement != "CE" and not s.scalar(select(m.JudgeRun.run_id).where(
+            m.JudgeRun.server_id == sub.server_id, m.JudgeRun.judge_id == judge.judge_id).limit(1)):
+        _log_notice(s, sub, "skip:waiting_runs", now)
         return None
     s.scalar(select(m.Submission.submission_id).where(m.Submission.server_id == sub.server_id,
              m.Submission.submission_id == sub.submission_id).with_for_update())
@@ -184,8 +194,18 @@ def on_failed_submission(s: Session, sub: m.Submission, now: dt.datetime | None 
              "error": label.error_code if label is not None else "",
              "labelConfidence": round(label.confidence, 3) if label is not None else None,
              "minutesSinceSubmit": round((now - sub.submit_time).total_seconds() / 60, 1) if sub.submit_time else None}
+    from ..xdoj.assemble import assemble_submission
+
+    evidence = assemble_submission(s, sub.server_id, sub.submission_id, include_problem_text=False)
+    tests = evidence["testCases"]
     content = {"blocks": blocks, "actions": list(HELP_ACTIONS),
-               "proactive": {"kind": kind, "submission": sub.submission_id}}
+               "proactive": {"kind": kind, "submission": sub.submission_id,
+                             "evidenceVersion": "judge-notice-2", "judge": judge.judge_id,
+                             "sourceAvailable": bool(evidence["sourceCode"]),
+                             "testCount": len(tests), "passedCount": sum(t["passed"] is True for t in tests),
+                             "failedOutputsAvailable": sum(t["passed"] is False and t["programOutput"] is not None for t in tests),
+                             "standardInputsAvailable": sum(t["standardInput"] is not None for t in tests),
+                             "standardOutputsAvailable": sum(t["standardOutput"] is not None for t in tests)}}
     if existing is not None:
         if kind != "failure":
             s.execute(update(m.ChatMessage).where(m.ChatMessage.id == existing.id,

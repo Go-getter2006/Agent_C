@@ -11,9 +11,9 @@ import logging
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .. import config, llm, pdftext
+from .. import config, llm, model_jobs, pdftext
 from .. import models as m
-from ..sandbox import run_program
+from ..sandbox import run_program, sandbox_available
 from ..sandbox.precheck import check_reference_solution
 from ..taxonomy import KNOWLEDGE_POINTS, course_prompt, kp_of_skill, skills_for_course
 from ..xdoj.assemble import source_text
@@ -42,11 +42,12 @@ def verify_solution(s: Session, server_id: int, problem_id: int, source: str) ->
         return False
     cases = s.scalars(select(m.Testcase).where(
         m.Testcase.server_id == server_id, m.Testcase.problem_id == problem_id)).all()
-    cases = [c for c in cases if c.input_bytes is not None and c.output_bytes is not None]
-    if not cases:
+    if not cases or any(c.input_bytes is None or c.output_bytes is None for c in cases):
         return False
     inputs = [decode_bytes(c.input_bytes, c.input_encoding)[0] or "" for c in cases]
-    result = run_program(source, inputs, cpu_seconds=2, memory_mb=128)
+    # 标准输出本来就很长时，不能拿小题默认的输出上限判参考解失败。
+    output_limit = max(config.SANDBOX_OUTPUT_LIMIT, max(len(c.output_bytes) for c in cases) * 2)
+    result = run_program(source, inputs, cpu_seconds=2, memory_mb=128, output_limit=output_limit)
     if result.status != "ok" or len(result.runs) != len(cases):
         return False
     for run, case in zip(result.runs, cases):
@@ -76,11 +77,27 @@ def reference_solution(s: Session, server_id: int, problem_id: int) -> str | Non
         s.add(m.ReferenceSolution(server_id=server_id, problem_id=problem_id, origin="peer",
                                   source_code=best, verified=True))
         return best
-    if not llm.available():
+    if not llm.available() or not sandbox_available():
         return None
     statement = pdftext.usable_text(s.get(m.ProblemText, (server_id, problem_id)))
     if not statement:
         return None
+    cases = s.scalars(select(m.Testcase).where(
+        m.Testcase.server_id == server_id, m.Testcase.problem_id == problem_id)).all()
+    if not cases or any(c.input_bytes is None or c.output_bytes is None for c in cases):
+        return None  # 没有全套标准数据，暂时无法验证，就不花额度生成。
+    digest = model_jobs.fingerprint(problem_content_hash(s, server_id, problem_id), "reference-2")
+    if not model_jobs.start(s, server_id, "reference_solution", problem_id, digest):
+        return None
+    # 老库已有失败的候选也先复验；不再为同一题、同一批测试每小时重新付费写一份。
+    previous = s.scalar(select(m.ReferenceSolution).where(
+        m.ReferenceSolution.server_id == server_id, m.ReferenceSolution.problem_id == problem_id,
+        m.ReferenceSolution.origin == "llm").order_by(m.ReferenceSolution.id.desc()))
+    if previous is not None:
+        previous.verified = verify_solution(s, server_id, problem_id, previous.source_code)
+        model_jobs.finish(s, server_id, "reference_solution", problem_id,
+                          "已有参考解未通过全部测试点，未重新生成" if not previous.verified else "", permanent=True)
+        return previous.source_code if previous.verified else None
     samples = []
     for c in s.scalars(select(m.Testcase).where(m.Testcase.server_id == server_id, m.Testcase.problem_id == problem_id)
                        .order_by(m.Testcase.testcase_id).limit(3)).all():
@@ -99,12 +116,38 @@ def reference_solution(s: Session, server_id: int, problem_id: int) -> str | Non
             "【题面】\n" + pdftext.for_llm(statement)
             + ("\n\n【几组测试点】\n" + json.dumps(samples, ensure_ascii=False) if samples else ""),
             lambda d: str(d["code"]) if isinstance(d.get("code"), str) and "main" in d["code"] else (_ for _ in ()).throw(ValueError("没有给出完整程序")),
-            retries=1, max_tokens=1500)
-    except llm.LLMUnavailable:
+            retries=1, max_tokens=None)
+    except llm.LLMUnavailable as exc:
+        model_jobs.finish(s, server_id, "reference_solution", problem_id, str(exc),
+                          permanent=exc.status in (400, 401, 402, 403, 404, 422))
         return None
     ok = verify_solution(s, server_id, problem_id, code)
     s.add(m.ReferenceSolution(server_id=server_id, problem_id=problem_id, origin="llm", source_code=code, verified=ok))
+    model_jobs.finish(s, server_id, "reference_solution", problem_id,
+                      "参考解未通过全部测试点" if not ok else "", permanent=True)
     return code if ok else None
+
+
+def testcase_input(cases: list[m.Testcase]) -> list[dict]:
+    """题目标注用的测试点：小数据完整，超大数据给明示的首尾节选及长度，原始数据留在库中。
+
+    这是题目考点标注的视图，不改作业答疑的逐次评测证据；所有测试点编号仍逐个列出。
+    """
+    budget = min(8192, max(2, 262144 // max(1, len(cases) * 2)))
+    rows = []
+    for case in cases:
+        row = {"testcaseId": case.testcase_id}
+        for name, data, encoding in (("standardInput", case.input_bytes, case.input_encoding),
+                                     ("standardOutput", case.output_bytes, case.output_encoding)):
+            value = decode_bytes(data, encoding)[0] if data is not None else None
+            if value is None or len(value) <= budget:
+                row[name] = value
+            else:
+                half = budget // 2
+                row[name] = {"complete": False, "chars": len(value), "bytes": len(data),
+                             "sha256": sha256(data), "head": value[:half], "tail": value[-half:]}
+        rows.append(row)
+    return rows
 
 
 _SYSTEM = """你是 C 语言课程的助教，任务是标注一道编程题考什么。只能从给出的技能表里选编码。输出 JSON：
@@ -252,6 +295,9 @@ def annotate_problem(s: Session, server_id: int, problem_id: int, force: bool = 
     text = s.get(m.ProblemText, (server_id, problem_id))
     if problem is None or not pdftext.usable_text(text):  # 乱码、还没识别出来的题面不拿去标注
         return current if valid_current else None
+    digest = model_jobs.fingerprint(problem_content_hash(s, server_id, problem_id), "label-problem-2")
+    if not model_jobs.start(s, server_id, "label_problem", problem_id, digest):
+        return current if valid_current else None
     cases = s.scalars(select(m.Testcase).where(
         m.Testcase.server_id == server_id, m.Testcase.problem_id == problem_id
     ).order_by(m.Testcase.seq, m.Testcase.testcase_id)).all()
@@ -285,21 +331,20 @@ def annotate_problem(s: Session, server_id: int, problem_id: int, force: bool = 
         return brief, primary, secondary, out
 
     skill_table = "\n".join(f"{code} {item[0]}（{KNOWLEDGE_POINTS[kp_of_skill(code)]}）" for code, item in course_skills.items())
-    # 测试点完整给出；没取到的是 null，和“空输出”分开（和写回复、标注提交时的证据一样）
-    case_text = json.dumps([
-        {"testcaseId": c.testcase_id,
-         "standardInput": decode_bytes(c.input_bytes, c.input_encoding)[0] if c.input_bytes is not None else None,
-         "standardOutput": decode_bytes(c.output_bytes, c.output_encoding)[0] if c.output_bytes is not None else None}
-        for c in cases], ensure_ascii=False)
+    case_text = json.dumps(testcase_input(cases), ensure_ascii=False)
     user = (f"【技能表】\n{skill_table}\n\n【题目】{problem.title}\n【XDOJ 的类别和标签】{problem.category} {' '.join(tags)}\n"
             f"【题面】\n{pdftext.for_llm(pdftext.usable_text(text))}\n\n【正确代码】\n{solution or '（暂无）'}\n\n【测试点】\n{case_text}")
     try:
-        brief, primary, secondary, tcs = llm.call_json("label_problem", course_prompt(_SYSTEM, server.course if server else "C"), user, validate,
-                                                       retries=1, max_tokens=1200)
-    except llm.LLMUnavailable:
+        system = _SYSTEM + "\n超大测试数据用 complete:false、长度和 head/tail 节选表示。不能把未展示的中间数据当成已知；无法确认的 situation 写‘未确认’，不猜边界类型。null 表示尚未取得，空串表示真实空内容。"
+        brief, primary, secondary, tcs = llm.call_json("label_problem", course_prompt(system, server.course if server else "C"), user, validate,
+                                                       retries=1, max_tokens=None)
+    except llm.LLMUnavailable as exc:
+        model_jobs.finish(s, server_id, "label_problem", problem_id, str(exc),
+                          permanent=exc.status in (400, 401, 402, 403, 404, 422))
         llm.flush_records(s)
         return current if valid_current else None
     llm.flush_records(s)
+    model_jobs.finish(s, server_id, "label_problem", problem_id)
     new = save_problem_label(s, server_id, problem_id, brief, primary, secondary, tcs, "llm")
     if current is not None:
         from .. import mastery
