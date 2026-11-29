@@ -36,7 +36,11 @@ def _seed(sid: int) -> dict:
                                               {"t": "code", "caption": "我的代码", "lines": ["int max = a[0];", "PASTED_MARK"]}]}),
             m.ChatMessage(user_id=UID, server_id=sid, problem_id=406, course="C", role="agent", kind="text",
                           failure_submission_id=987654, created_at=WHEN + dt.timedelta(minutes=2),
-                          content={"blocks": [{"t": "p", "text": "这次没过，先看看循环从哪里开始"}]}),
+                          content={"blocks": [{"t": "p", "text": "这次没有通过，5 组过 3 组。"}],
+                                   "proactive": {"kind": "failure", "evidenceVersion": "judge-notice-2",
+                                                 "sourceAvailable": True, "testCount": 5, "passedCount": 3,
+                                                 "failedOutputsAvailable": 2, "standardInputsAvailable": 5,
+                                                 "standardOutputsAvailable": 5}}),
         ])
         item = s.scalars(select(m.QuizItem).where(m.QuizItem.quiz_type == "FIX")).first()
         a = m.QuizAttempt(user_id=UID, item_id=item.id, quiz_type=item.quiz_type, skill_code=item.skill_code,
@@ -75,6 +79,8 @@ def test_sections_and_full_text(client, demo):
     assert {"知识问答", "作业引导"} <= {r["section"] for r in asks}
     notice = next(r for r in rows if r["action"] == "提交没过的提醒")
     assert notice["section"] == "主动消息" and notice["submission_id"] == 987654
+    assert notice["data"]["noticeEvidence"]["evidenceVersion"] == "judge-notice-2"
+    assert notice["data"]["noticeEvidence"]["failedOutputsAvailable"] == 2
     review = next(r for r in rows if r["kind"] == "复习" and r["data"].get("outcome") == "right"
                   and r["data"].get("firstLines") == [2])
     assert review["section"] == "复习提升"
@@ -82,7 +88,7 @@ def test_sections_and_full_text(client, demo):
     for mark in ("PASTED_MARK", "FIRST_DRAFT_MARK", "RUN1_MARK", "ANSWER_MARK", "RECAP_MARK"):
         assert mark not in flat, mark          # 不勾“包含原文”就不带
     assert "text" not in rows[0] and "code" not in rows[0]
-    assert plain["request"]["versions"]["export"] == "logs-7"
+    assert plain["request"]["versions"]["export"] == "logs-8"
 
     full = _download(client, {**BODY, "includeText": True})
     rows = full["rows"]
