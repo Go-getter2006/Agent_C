@@ -1,7 +1,7 @@
 """代码画像量规 v1。按不同题等权，源码不变复用；网页请求不调用模型。
 
-只分析被查看学生的每周每题代表稿，每份新稿独立请求。
-没有全班历史批量付费回填，也不逐次失败提交调用。结果按指纹持久保存。
+自动分析有效班级学生的每周每题代表稿，每份新稿独立请求。
+历史代表稿初始化后，新作品增量入队；结果按指纹持久保存。
 """
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ import hashlib
 import json
 import logging
 import re
+import threading
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -238,13 +239,60 @@ def incremental_context(s: Session, sub: m.Submission, course: str, data: dict) 
     return output, baseline.id
 
 
+def queue_next_student() -> bool:
+    """按源码变动扫描已同步账号，逐人初始化或补入队列；本步骤不调用模型。"""
+    from .xdoj.store import get_state, set_state
+
+    with db.session_scope() as s:
+        enrolled = select(m.Enrollment.id).where(
+            m.Enrollment.user_id == m.Submission.user_id,
+            m.Enrollment.server_id == m.Submission.server_id,
+            m.Enrollment.status == "active").exists()
+        accounts = s.execute(select(m.Submission.user_id, m.Server.course,
+            func.count(), func.max(m.SourceSnapshot.fetched_at), func.max(m.Submission.fetched_at))
+            .join(m.Server, m.Server.id == m.Submission.server_id)
+            .join(m.SourceSnapshot, (m.SourceSnapshot.server_id == m.Submission.server_id) &
+                  (m.SourceSnapshot.submission_id == m.Submission.submission_id))
+            .where(enrolled, m.Server.code != "demo")
+            .group_by(m.Submission.user_id, m.Server.course)).all()
+        markers = dict(s.execute(select(m.SyncState.key, m.SyncState.value).where(
+            m.SyncState.server_id == 0, m.SyncState.key.like("portrait_queue:%"))).all())
+        for uid, course, count, source_at, submission_at in accounts:
+            key = "portrait_queue:" + hashlib.sha1(f"{uid}/{course}".encode()).hexdigest()
+            visible = catalog.visible_problems(s, uid, course)
+            stamp = hashlib.sha256(json.dumps([VERSION, config.DEEPSEEK_MODEL, count,
+                str(source_at), str(submission_at), sorted(visible)]).encode()).hexdigest()
+            if markers.get(key) == stamp or not visible:
+                continue
+            rows = s.scalars(select(m.Submission).where(
+                m.Submission.user_id == uid,
+                tuple_(m.Submission.server_id, m.Submission.problem_id).in_(visible),
+                m.Submission.submit_time.is_not(None),
+                m.Submission.judgement.not_in(("PENDING", "UNKNOWN")))).all()
+            representatives = {}
+            for sub in rows:
+                bucket = (sub.server_id, sub.problem_id, monday(sub.submit_time))
+                old = representatives.get(bucket)
+                rank = (sub.judgement == "AC", sub.submit_time, sub.submission_id)
+                if old is None or rank > (old.judgement == "AC", old.submit_time, old.submission_id):
+                    representatives[bucket] = sub
+            # Newest weeks first so the initial screen can acquire current evidence sooner.
+            for sub in sorted(representatives.values(), key=lambda row: row.submit_time, reverse=True):
+                enqueue(s, sub, course)
+            set_state(s, 0, key, stamp)
+            return True
+    return False
+
+
 def on_submission(s: Session, sub: m.Submission) -> None:
-    """已启用画像的学生，有新提交后自动更新代表稿；不为从未查看过画像的全班回填付费任务。"""
+    """有效班级里的学生有新提交后自动更新，无需先查看画像。"""
     if not sub.submit_time or sub.judgement in ("PENDING", "UNKNOWN"):
         return
     server = s.get(m.Server, sub.server_id)
-    if server is None or s.scalar(select(m.CodeAnalysis.id).where(m.CodeAnalysis.user_id == sub.user_id,
-            m.CodeAnalysis.course == server.course).limit(1)) is None:
+    if server is None or not catalog.is_visible(s, sub.user_id, sub.server_id, sub.problem_id, server.course):
+        return
+    if server.code == "demo" and s.scalar(select(m.CodeAnalysis.id).where(
+            m.CodeAnalysis.user_id == sub.user_id, m.CodeAnalysis.course == server.course).limit(1)) is None:
         return
     start = monday(sub.submit_time)
     candidates = list(s.scalars(select(m.Submission).where(m.Submission.server_id == sub.server_id,
@@ -410,69 +458,81 @@ def validate_response(data: dict, inputs: dict[int, dict]) -> tuple[dict, dict]:
     return validate_partial(data, inputs)
 
 
+_claim_lock = threading.Lock()
+
+
 def run_pending() -> int:
     """每次一份代表稿，避免整周量规输出被截断；没有密钥时不反复尝试。"""
     if not llm.available():
         return 0
     with db.session_scope() as s, db.releasing(s):
-        now = db.now()
-        # Repair the interrupted v1 week-sized requests automatically, retaining their audit records.
-        legacy = s.scalar(select(m.CodeAnalysis).where(m.CodeAnalysis.version == "code-portrait-1",
-            m.CodeAnalysis.model == config.DEEPSEEK_MODEL, m.CodeAnalysis.state.in_(("retry", "failed")),
-            m.CodeAnalysis.error.contains("JSON 未完整返回")).order_by(m.CodeAnalysis.created_at.desc(), m.CodeAnalysis.id.desc()).limit(1))
-        if legacy:
-            if catalog.is_visible(s, legacy.user_id, legacy.server_id, legacy.problem_id, course=legacy.course):
-                original = s.get(m.Submission, (legacy.server_id, legacy.submission_id))
-                if original:
-                    enqueue(s, original, legacy.course)
-                    legacy.state, legacy.updated_at = "superseded", now
-            else:
-                legacy.state, legacy.updated_at = "disabled", now
-        pending = list(s.scalars(select(m.CodeAnalysis).where(
-            m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
-            m.CodeAnalysis.state.in_(("pending", "retry", "running")), m.CodeAnalysis.attempts < 3,
-            (m.CodeAnalysis.retry_at.is_(None) | (m.CodeAnalysis.retry_at <= now)))
-            .order_by(m.CodeAnalysis.created_at.desc(), m.CodeAnalysis.id)))
-        if not pending:
-            return 0
-        first = None
-        for candidate in pending:
-            if catalog.is_visible(s, candidate.user_id, candidate.server_id, candidate.problem_id, course=candidate.course):
-                first = candidate
-                break
-            candidate.state, candidate.updated_at = "disabled", now
-        if first is None:
-            return 0
-        inputs, rows, baselines = {}, [], {}
-        for row in [first]:
-            if (row.user_id, row.course) != (first.user_id, first.course):
-                continue
-            sub = s.get(m.Submission, (row.server_id, row.submission_id))
-            if sub is None:
-                continue
-            # Removed teachers/classes do not create new paid background work.
-            if not catalog.is_visible(s, row.user_id, row.server_id, row.problem_id, course=row.course):
-                continue
-            data = context(s, sub, with_history=False)
-            if not data["code"].strip():
-                row.state, row.updated_at = "unavailable", now
-                continue
-            if input_fingerprint(sub, data) != row.fingerprint:
-                row.state, row.updated_at = "superseded", now
-                enqueue(s, sub, row.course)
-                continue
-            row.state, row.attempts = "running", row.attempts + 1
-            row.retry_at, row.updated_at = now + dt.timedelta(minutes=15), now
-            incremental, baseline_id = incremental_context(s, sub, row.course, data)
-            inputs[row.id] = {**incremental, "requestedMetrics": [name for name in DIMENSIONS
-                if name not in (row.result or {}).get("metrics", {})],
-                "requestedComplexity": [key for key in ("time", "space") if key not in (row.result or {})]}
-            baselines[row.id] = baseline_id
-            rows.append(row)
-        if not inputs:
-            return 0
-        # Publish the claim and release row locks before remote work on PostgreSQL too.
-        s.commit()
+        with _claim_lock:
+            now = db.now()
+            # Repair the interrupted v1 week-sized requests automatically, retaining their audit records.
+            legacy = s.scalar(select(m.CodeAnalysis).where(m.CodeAnalysis.version == "code-portrait-1",
+                m.CodeAnalysis.model == config.DEEPSEEK_MODEL, m.CodeAnalysis.state.in_(("retry", "failed")),
+                m.CodeAnalysis.error.contains("JSON 未完整返回")).order_by(m.CodeAnalysis.created_at.desc(), m.CodeAnalysis.id.desc()).limit(1))
+            if legacy:
+                if catalog.is_visible(s, legacy.user_id, legacy.server_id, legacy.problem_id, course=legacy.course):
+                    original = s.get(m.Submission, (legacy.server_id, legacy.submission_id))
+                    if original:
+                        enqueue(s, original, legacy.course)
+                        legacy.state, legacy.updated_at = "superseded", now
+                else:
+                    legacy.state, legacy.updated_at = "disabled", now
+            turns = select(m.CodeAnalysis.user_id, m.CodeAnalysis.course,
+                func.max(m.CodeAnalysis.updated_at).label("last_attempt")).where(
+                    m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
+                    m.CodeAnalysis.attempts > 0).group_by(m.CodeAnalysis.user_id, m.CodeAnalysis.course).subquery()
+            pending = list(s.scalars(select(m.CodeAnalysis).outerjoin(turns,
+                (turns.c.user_id == m.CodeAnalysis.user_id) & (turns.c.course == m.CodeAnalysis.course))
+                .join(m.Submission, (m.Submission.server_id == m.CodeAnalysis.server_id) &
+                      (m.Submission.submission_id == m.CodeAnalysis.submission_id)).where(
+                m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
+                m.CodeAnalysis.state.in_(("pending", "retry", "running")), m.CodeAnalysis.attempts < 3,
+                (m.CodeAnalysis.retry_at.is_(None) | (m.CodeAnalysis.retry_at <= now)))
+                .order_by(turns.c.last_attempt.asc().nulls_first(), m.Submission.submit_time.desc(),
+                          m.CodeAnalysis.created_at, m.CodeAnalysis.id)))
+            if not pending:
+                return 0
+            first = None
+            for candidate in pending:
+                if catalog.is_visible(s, candidate.user_id, candidate.server_id, candidate.problem_id, course=candidate.course):
+                    first = candidate
+                    break
+                candidate.state, candidate.updated_at = "disabled", now
+            if first is None:
+                return 0
+            inputs, rows, baselines = {}, [], {}
+            for row in [first]:
+                if (row.user_id, row.course) != (first.user_id, first.course):
+                    continue
+                sub = s.get(m.Submission, (row.server_id, row.submission_id))
+                if sub is None:
+                    continue
+                # Removed teachers/classes do not create new paid background work.
+                if not catalog.is_visible(s, row.user_id, row.server_id, row.problem_id, course=row.course):
+                    continue
+                data = context(s, sub, with_history=False)
+                if not data["code"].strip():
+                    row.state, row.updated_at = "unavailable", now
+                    continue
+                if input_fingerprint(sub, data) != row.fingerprint:
+                    row.state, row.updated_at = "superseded", now
+                    enqueue(s, sub, row.course)
+                    continue
+                row.state, row.attempts = "running", row.attempts + 1
+                row.retry_at, row.updated_at = now + dt.timedelta(minutes=15), now
+                incremental, baseline_id = incremental_context(s, sub, row.course, data)
+                inputs[row.id] = {**incremental, "requestedMetrics": [name for name in DIMENSIONS
+                    if name not in (row.result or {}).get("metrics", {})],
+                    "requestedComplexity": [key for key in ("time", "space") if key not in (row.result or {})]}
+                baselines[row.id] = baseline_id
+                rows.append(row)
+            if not inputs:
+                return 0
+            # Publish the claim and release row locks before remote work on PostgreSQL too.
+            s.commit()
         payload = request_payload(inputs)
         try:
             results, errors = llm.call_json("portrait_code", request_system(inputs), payload, lambda data: validate_response(data, inputs),

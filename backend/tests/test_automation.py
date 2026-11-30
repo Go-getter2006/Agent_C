@@ -94,3 +94,46 @@ def test_idle_work_runs_everything(demo):
             r.last_message_at = db.now() - dt.timedelta(hours=2)
     assert automation.idle_work() >= 1          # 结束了回合、评了理解
     assert automation.idle_work() == 0          # 刚做过：不会空转
+
+
+def test_portrait_workers_drain_without_waiting_for_the_sync_loop(monkeypatch):
+    import threading
+    from app import codequality
+
+    both_started = threading.Barrier(3)
+    release = threading.Event()
+    lock = threading.Lock()
+    seen = set()
+    remaining = [4]
+
+    def process():
+        ident = threading.get_ident()
+        with lock:
+            first = ident not in seen
+            seen.add(ident)
+        if first:
+            both_started.wait(timeout=5)
+            assert release.wait(5)
+        with lock:
+            if remaining[0]:
+                remaining[0] -= 1
+                return 1
+            return 0
+
+    monkeypatch.setattr(automation, "_portrait_worker", None)
+    monkeypatch.setattr(automation, "_due", lambda _: True)
+    monkeypatch.setattr(automation.config, "CODE_ANALYSIS_WORKERS", 2)
+    monkeypatch.setattr(automation.llm, "available", lambda: True)
+    monkeypatch.setattr(codequality, "queue_next_student", lambda: False)
+    monkeypatch.setattr(codequality, "run_pending", process)
+    automation.schedule_portraits()
+    worker = automation._portrait_worker
+    try:
+        both_started.wait(timeout=5)
+        automation.schedule_portraits()
+        assert automation._portrait_worker is worker
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert len(seen) == 2 and remaining == [0]

@@ -75,6 +75,7 @@ DEEPSEEK_FLASH = "deepseek-flash"
 
 # 文本和图片共用环境变量指定的模型名；填写的名称原样传给接口。
 DEEPSEEK_MODEL = _env("DEEPSEEK_MODEL", DEEPSEEK_FLASH).strip()
+CODE_ANALYSIS_WORKERS = max(1, _env_int("CODE_ANALYSIS_WORKERS", 4))
 DEEPSEEK_VISION_MODEL = "off" if _env("DEEPSEEK_VISION_MODEL", "").strip().lower() == "off" else DEEPSEEK_MODEL
 # 每百万 token 的价格（元），用于记录费用；按实际计费标准填写。
 LLM_PRICE_IN = _env_float("LLM_PRICE_IN", 2.0)
