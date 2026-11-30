@@ -98,6 +98,24 @@ def test_template_uses_student_names(demo):
         assert item.origin["names"] and all(v in item.shown_code + item.template for v in item.origin["names"].values())
 
 
+@pytest.mark.parametrize("available", [False, True])
+def test_real_review_never_substitutes_a_bank_item(demo, monkeypatch, available):
+    calls = []
+    def failed_generation(s, plan, rng):
+        calls.append(plan.skill)
+        return None
+    monkeypatch.setattr(llm, "available", lambda: available)
+    monkeypatch.setattr(quizgen, "from_llm", failed_generation)
+    with db.session_scope() as s:
+        s.get(m.Server, demo["server_id"]).code = "real"
+        s.flush()
+        trace = {}
+        item = quizgen.generate(s, UID, "C02.01.02", "review", origin=(demo["server_id"], 301), trace=trace)
+    assert item is None
+    assert calls == (["C02.01.02"] if available else [])
+    assert trace["tried"] == (["failed_generation"] if available else [])
+
+
 def test_llm_quiz_is_verified_by_running(demo):
     good = {"stem": "这段想求平均分，对吗？", "caption": "这段代码想求平均分",
             "code": "int s = 0;\nfor (i = 0; i < n; i++) s += a[i];\nprintf(\"%.2f\\n\", s / n);",

@@ -17,7 +17,7 @@ const NAV: NavItem[] = [
   { to: "/submissions", label: "提交记录", icon: History, section: "班级" },
   { to: "/misconceptions", label: "误区", icon: TriangleAlert, section: "班级" },
   { to: "/map", label: "知识图谱", icon: Waypoints, section: "班级" },
-  { to: "/models", label: "模型检验", icon: GitCompare, section: "研究" },
+  { to: "/models", label: "薄弱点与复习", icon: GitCompare, section: "研究" },
   { to: "/rating", label: "理解评估", icon: ClipboardCheck, section: "研究" },
   { to: "/help", label: "求助效果", icon: LifeBuoy, section: "研究" },
   { to: "/logs", label: "日志导出", icon: FileDown, section: "数据" },

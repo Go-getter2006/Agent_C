@@ -90,8 +90,8 @@ def build(snap, knowledge: list[dict]) -> dict:
     s, course, uid = snap.s, snap.course, snap.user_id
     weeks = representative_submissions(snap)
     # Keep ORM identities alive: source and statement reads below hit this request's identity map, not one query per code.
-    subkeys = [(sub.server_id, sub.submission_id) for subs in snap.subs.values() for sub in subs]
-    s.info["portrait_submissions"] = snap.subs
+    subkeys = [(sub.server_id, sub.submission_id) for reps in weeks.values() for sub in reps.values()]
+    s.info.setdefault("portrait_submissions", {})[uid] = snap.subs
     loaded_sources = list(s.scalars(select(m.SourceSnapshot).where(tuple_(m.SourceSnapshot.server_id,
         m.SourceSnapshot.submission_id).in_(subkeys)))) if subkeys else []
     loaded_texts = list(s.scalars(select(m.ProblemText).options(defer(m.ProblemText.file_bytes)).where(tuple_(m.ProblemText.server_id,

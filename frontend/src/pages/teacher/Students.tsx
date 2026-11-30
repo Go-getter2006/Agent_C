@@ -18,7 +18,7 @@ type SortKey = keyof StudentRow;
 // 先看掌握和进度，再看卡在哪，最后是活跃程度
 const COLUMNS: { key: SortKey; label: string; num: boolean; title?: string }[] = [
   { key: "name", label: "学生", num: false },
-  { key: "score", label: "作业综合分", num: true, title: "已练知识点平均掌握分 ×（题目覆盖率 + 知识点覆盖率）÷ 2。重复提交同一题只覆盖一道题" },
+  { key: "score", label: "作业综合分", num: true },
   { key: "coveredProblems", label: "练过的题", num: true },
   { key: "coveredTopics", label: "涉及知识点", num: true },
   { key: "passed", label: "已通过", num: true },

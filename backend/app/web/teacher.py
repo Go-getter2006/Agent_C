@@ -32,7 +32,8 @@ from ..xdoj import api as sync_api
 from ..xdoj import store
 from ..xdoj.client import SessionError, XdojClient, XdojError, limiter_for
 from .auth import record_failure, set_login_cookie, throttle
-from .. import misconceptions, modelcomparison, research
+from .. import misconceptions, modelcomparison, research, assignment
+from ..assignment import assignment_mastery
 from . import cache
 from .deps import admin, get_session, teacher
 
@@ -297,28 +298,15 @@ def assigned_topics(s: Session, problems, course: str) -> dict:
     return by_problem
 
 
+def open_topics(s, cls, topics):
+    starts = assignment.scheduled(s, cls.server_id, class_ids(cls))
+    now = db.now()
+    return {key: value for key, value in topics.items() if starts.get(key[1]) is None or starts[key[1]] <= now}
+
+
 def class_kps(s: Session, cls: m.XClass) -> set[str]:
     topics = assigned_topics(s, class_problems(s, cls), _course_of_class(s, cls))
     return set().union(*topics.values())
-
-
-def assignment_mastery(topics, submissions, states) -> dict:
-    """班级作业综合分，练习广度与已练部分的掌握质量分别展示。"""
-    practiced = {(x.server_id, x.problem_id) for x in submissions
-                 if x.judgement in JUDGEMENTS and x.judgement not in ("UNKNOWN", "PENDING")}
-    practiced &= topics.keys()
-    assigned = set().union(*topics.values())
-    reached = set().union(*(topics[key] for key in practiced))
-    values = [states[c].score for c in reached if c in states and not states[c].predicted
-              and states[c].score is not None and states[c].level != "还没练到"]
-    quality = sum(values) / len(values) if values else None
-    combined = None
-    if topics and assigned and quality is not None:
-        coverage = (len(practiced) / len(topics) + len(reached) / len(assigned)) / 2
-        combined = score(quality * coverage)
-    return {"score": combined, "quality": score(quality), "scoredTopics": len(values),
-            "coveredTopics": len(reached), "totalTopics": len(assigned),
-            "coveredProblems": len(practiced), "totalProblems": len(topics)}
 
 
 def _student_in_my_classes(s: Session, user: m.User, user_id: str, class_key_filter: str | None = None) -> tuple[m.Student, m.XClass]:
@@ -397,6 +385,7 @@ class _ClassData:
         self.kps = {uid: {c: v for c, v in mastery.kp_states(s, uid).items() if in_course(c, course)}
                     for uid in self.ids}
         self.topics = assigned_topics(s, self.problems, course)
+        self.assignment_topics = open_topics(s, cls, self.topics)
         self.focus = set().union(*self.topics.values())
 
     def stuck_points(self, since: dt.datetime | None = None) -> list[m.StuckPoint]:
@@ -835,7 +824,7 @@ def students(key: str, user: m.User = Depends(teacher), s: Session = Depends(get
         total = sum(len(per[k]) for k in tried)
         times = [x.submit_time for k in tried for x in per[k] if x.submit_time]
         levels = Counter(kp.level for kp in data.kps[st.user_id].values())
-        coverage = assignment_mastery(data.topics, (x for v in per.values() for x in v), data.kps[st.user_id])
+        coverage = assignment_mastery(data.assignment_topics, (x for v in per.values() for x in v), data.kps[st.user_id], assignment.active(s, data.course)["weight"])
         orders = [order_pct[(st.user_id, k)] for k in tried if (st.user_id, k) in order_pct]
         rows.append({
             **coverage,
@@ -903,8 +892,7 @@ def student_detail(user_id: str, user: m.User = Depends(teacher), s: Session = D
     student, cls = _student_in_my_classes(s, user, user_id, classKey)
     course = _course_of_class(s, cls)
     problem_set = set(class_problems(s, cls))
-    from .. import progress
-    learning = progress.build(s, user_id, course, visible=problem_set)
+    learning = cache.learning_progress(s, user_id, course, class_keys=[(cls.server_id, cid) for cid in class_ids(cls)])
     simple = {c: v for c, v in mastery.skill_states(s, user_id, model="v1").items() if in_course(c, course)}
     v2 = mastery.skill_states(s, user_id, model="v2", with_predicted=True)
     post_all = graphmodel.current_posteriors(s, user_id)
@@ -1005,7 +993,7 @@ def student_detail(user_id: str, user: m.User = Depends(teacher), s: Session = D
     for x in sorted(subs, key=lambda x: x.submission_id):
         by_problem[x.problem_id].append(x)
     tries = [k for v in by_problem.values() if (k := tries_to_pass(v)) is not None]
-    coverage = assignment_mastery(assigned_topics(s, problem_set, course), subs, kp2)
+    coverage = assignment_mastery(open_topics(s, cls, assigned_topics(s, problem_set, course)), subs, kp2, assignment.active(s, course)["weight"])
     last = max((x.submit_time for x in subs if x.submit_time), default=None)
     facts = {"score": coverage["score"],
              "passed": len(tries), "total": len(problem_set),
@@ -1074,6 +1062,44 @@ def _dialogue_vs_outcome(s: Session, ids: list[str], course: str, subs: dict) ->
 
 
 # ------------------------------------------------------------ 图模型（试验中）
+@router.get("/classes/{key}/interventions")
+@page_cache("interventions")
+def interventions(key: str, user: m.User = Depends(admin), s: Session = Depends(get_session)) -> dict:
+    cls = _class(s, user, key)
+    course = _course_of_class(s, cls)
+    people = {st.user_id: st.name for st in class_students(s, cls)}
+    criteria = (m.ReviewItem.user_id.in_(people), m.ReviewItem.skill_code.startswith(course),
+                m.ReviewItem.state != "dropped",
+                (m.ReviewItem.origin_server_id == cls.server_id) | m.ReviewItem.origin_server_id.is_(None))
+    skills = {}
+    now = db.now()
+    attempts = (select(m.QuizAttempt.review_item_id, m.QuizAttempt.user_id, m.QuizAttempt.skill_code,
+                       func.count().label("completed"), func.count().filter(m.QuizAttempt.correct.is_(True)).label("right"))
+                .where(m.QuizAttempt.user_id.in_(people), m.QuizAttempt.skill_code.startswith(course),
+                       m.QuizAttempt.reason == "review", m.QuizAttempt.state == "done",
+                       m.QuizAttempt.skipped.is_(False), m.QuizAttempt.correct.is_not(None))
+                .group_by(m.QuizAttempt.review_item_id, m.QuizAttempt.user_id, m.QuizAttempt.skill_code).subquery())
+    items = s.execute(select(m.ReviewItem, attempts.c.completed, attempts.c.right)
+        .outerjoin(attempts, (attempts.c.review_item_id == m.ReviewItem.id)
+                   & (attempts.c.user_id == m.ReviewItem.user_id) & (attempts.c.skill_code == m.ReviewItem.skill_code))
+        .where(*criteria).order_by(m.ReviewItem.user_id, m.ReviewItem.id))
+    for item, completed, right in items:
+        group = skills.setdefault(item.skill_code, {"code": item.skill_code, "skill": skill_name(item.skill_code),
+                                  "people": {}, "active": 0, "due": 0, "completed": 0, "right": 0})
+        person = group["people"].setdefault(item.user_id, {"name": people[item.user_id], "reasons": [],
+                                                           "completed": 0, "right": 0})
+        reason = review.ORIGIN_TEXT.get(item.origin, "已有复习安排")
+        if reason not in person["reasons"]:
+            person["reasons"].append(reason)
+        group["active"] += item.state == "active"
+        group["due"] += item.state == "active" and review.available_at(item) <= now
+        for totals in (group, person):
+            totals["completed"] += completed or 0
+            totals["right"] += right or 0
+    rows = sorted(skills.values(), key=lambda g: (-g["due"], -g["active"], g["skill"]))
+    return {"rows": rows, "calibration": assignment.active(s, course)}
+
+
 @router.get("/classes/{key}/model-comparison")
 @page_cache("model-comparison")
 def model_comparison(key: str, days: int = 14, start: dt.date | None = None, end: dt.date | None = None,
@@ -1140,7 +1166,7 @@ def graph(key: str, user: m.User = Depends(admin), s: Session = Depends(get_sess
     score_breakdown = []
     for student in score_data.students:
         submissions = [sub for group in score_data.subs[student.user_id].values() for sub in group]
-        breakdown = assignment_mastery(score_data.topics, submissions, score_data.kps[student.user_id])
+        breakdown = assignment_mastery(score_data.assignment_topics, submissions, score_data.kps[student.user_id], assignment.active(s, course)["weight"])
         score_breakdown.append({"userId": student.user_id, "name": student.name, **breakdown})
     return {
         "class": {"key": key, "name": cls.class_name},
