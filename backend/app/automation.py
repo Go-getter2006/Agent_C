@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 
-from . import assess, db, graphmodel, mastery, pdftext, pipeline, review
+from . import assess, config, db, graphmodel, llm, mastery, pdftext, pipeline, review
 from .labeling import problems
 from .chat import workflow
 
@@ -66,15 +66,39 @@ def schedule_notices() -> None:
 
 
 def schedule_portraits() -> None:
-    """独立后台线程，不阻塞同步或页面。一次合并一名学生同一周的新源码。"""
+    """自动发现所有有效账号的源码变动，按配置并发消费分析队列。"""
     global _portrait_worker
     if (_portrait_worker is not None and _portrait_worker.is_alive()) or not _due("portrait"):
         return
     def run():
         from . import codequality
+        from concurrent.futures import ThreadPoolExecutor
+
+        if not llm.available():
+            return
+        seeded = threading.Event()
+
+        def seed():
+            try:
+                while codequality.queue_next_student():
+                    pass
+            finally:
+                seeded.set()
+
+        def drain():
+            while True:
+                if codequality.run_pending():
+                    continue
+                if seeded.wait(1):
+                    return
+
         try:
-            if codequality.run_pending():
-                _last["portrait"] = -1e9  # 一稿完成后接下一稿，不再为拆分后的队列逐稿空等30秒。
+            with ThreadPoolExecutor(max_workers=config.CODE_ANALYSIS_WORKERS + 1,
+                                    thread_name_prefix="portrait-analysis") as workers:
+                tasks = [workers.submit(seed)]
+                tasks.extend(workers.submit(drain) for _ in range(config.CODE_ANALYSIS_WORKERS))
+                for task in tasks:
+                    task.result()
         except Exception:
             log.exception("代码画像后台分析失败")
     _portrait_worker = threading.Thread(target=run, name="code-portrait", daemon=True)

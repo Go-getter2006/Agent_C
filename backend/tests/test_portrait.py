@@ -281,3 +281,66 @@ def test_extra_unrequested_metrics_do_not_discard_or_overwrite_requested_fields(
     flat={name+'_'+key:value for name,metric in generated.items() for key,value in metric.items()}
     valid,errors=codequality.validate_response(flat,{1:item})
     assert errors=={} and set(valid[1]['metrics'])=={'layout'}
+
+
+def test_parallel_workers_claim_different_code_once(demo, monkeypatch, tmp_path):
+    import sqlite3
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "parallel.sqlite3"
+    original = db.engine().raw_connection()
+    try:
+        with sqlite3.connect(path) as copied:
+            original.driver_connection.backup(copied)
+    finally:
+        original.close()
+    db.init_engine(f"sqlite:///{path}")
+    with db.session_scope() as s:
+        progress.build(s, UID)
+    together = threading.Barrier(2)
+    calls = []
+    def generate(purpose, system, user, validate, **kw):
+        inputs = {item["id"]: item for item in json.loads(user)["items"]}
+        calls.extend(inputs)
+        together.wait(timeout=5)
+        return validate(output(inputs))
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "call_json", generate)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        jobs = [workers.submit(codequality.run_pending) for _ in range(2)]
+        assert [job.result(timeout=10) for job in jobs] == [1, 1]
+    assert len(calls) == len(set(calls)) == 2
+    with db.new_session() as s:
+        rows = list(s.scalars(select(m.CodeAnalysis).where(m.CodeAnalysis.id.in_(calls))))
+        assert all(row.state == "ready" and row.attempts == 1 for row in rows)
+
+
+def test_unopened_synced_accounts_are_queued_without_a_page_visit(demo, monkeypatch):
+    with db.session_scope() as s:
+        sid = demo["server_id"]
+        visible = catalog.visible_problems(s, UID, "C")
+        s.get(m.Server, sid).code = "real-course-test"
+        assert s.scalar(select(func.count()).select_from(m.CodeAnalysis)) == 0
+    monkeypatch.setattr(catalog, "visible_problems",
+                        lambda s, uid, course: visible if uid == UID and course == "C" else {})
+    monkeypatch.setattr(llm, "call_json", lambda *a, **k: pytest.fail("queue discovery only"))
+    assert codequality.queue_next_student()
+    with db.new_session() as s:
+        before = s.scalar(select(func.count()).select_from(m.CodeAnalysis))
+        assert before > 0
+    assert not codequality.queue_next_student()
+    with db.new_session() as s:
+        assert s.scalar(select(func.count()).select_from(m.CodeAnalysis)) == before
+
+
+def test_first_submission_starts_analysis_without_an_existing_portrait(demo, monkeypatch):
+    monkeypatch.setattr(catalog, 'is_visible', lambda *a, **kw: True)
+    with db.session_scope() as s:
+        sid = demo["server_id"]
+        s.get(m.Server, sid).code = "real-course-test"
+        row = sub(s, sid, 940001, db.now(), "int main(){return 8;}")
+        assert s.scalar(select(func.count()).select_from(m.CodeAnalysis)) == 0
+        codequality.on_submission(s, row)
+        queued = list(s.scalars(select(m.CodeAnalysis)))
+        assert len(queued) == 1 and queued[0].submission_id == row.submission_id
