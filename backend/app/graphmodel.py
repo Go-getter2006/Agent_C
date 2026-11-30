@@ -229,8 +229,10 @@ def nightly(user_ids: list[str] | None = None) -> dict:
     with db.session_scope() as s, db.releasing(s):   # 补跨课程联系要调大模型：调之前先提交（db.releasing）
         weights = profile.refit(s)
         links = cross.auto_links(s)   # 跨课程的联系：智能体补充、用新记下的预测检验、按检验结果采用或不用
-    from . import learn
+    from . import learn, assignment
 
+    with db.session_scope() as s:
+        assignment.weekly(s)
     with db.session_scope() as s:
         params = learn.weekly(s)   # 每周一次：学掌握程度的参数（先补预测、后学，这一周的预测用的是上一版）
     return {"students": len(ids), "predictions": n_pred, "assessed": assessed, "weights": weights, "links": links,

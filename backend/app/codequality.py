@@ -1,6 +1,6 @@
 """代码画像量规 v1。按不同题等权，源码不变复用；网页请求不调用模型。
 
-只分析被查看学生的每周代表提交，合并同一学生同一周的待评源码为一次请求。
+只分析被查看学生的每周每题代表稿，每份新稿独立请求。
 没有全班历史批量付费回填，也不逐次失败提交调用。结果按指纹持久保存。
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import json
 import logging
 import re
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -61,18 +61,28 @@ def monday(at: dt.datetime) -> dt.datetime:
     return (local - dt.timedelta(days=local.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def context(s: Session, sub: m.Submission, info=None) -> dict:
+def _student_name(s: Session, uid: str) -> str:
+    names = s.info.setdefault("codequality_student_names", {})
+    if uid not in names:
+        student = s.get(m.Student, uid)
+        names[uid] = student.name if student else ""
+    return names[uid]
+
+
+def context(s: Session, sub: m.Submission, info=None, *, with_history: bool = True) -> dict:
     memo = s.info.setdefault("codequality_context", {})
-    key = (sub.server_id, sub.submission_id)
+    key = (sub.server_id, sub.submission_id, with_history)
     if key in memo:
         return memo[key]
     info = info or catalog.problem_info(s, sub.server_id, sub.problem_id)
     text = s.get(m.ProblemText, (sub.server_id, sub.problem_id))
-    student = s.get(m.Student, sub.user_id)
-    clean = lambda value: llm.strip_identity(value, sub.user_id, student.name if student else "")
+    name = _student_name(s, sub.user_id)
+    clean = lambda value: llm.strip_identity(value, sub.user_id, name)
     history = []
-    candidates = s.info.get("portrait_submissions", {}).get((sub.server_id, sub.problem_id))
-    if candidates is None:
+    candidates = s.info.get("portrait_submissions", {}).get(sub.user_id, {}).get((sub.server_id, sub.problem_id))
+    if not with_history:
+        candidates = []
+    elif candidates is None:
         candidates = s.scalars(select(m.Submission).where(m.Submission.user_id == sub.user_id,
             m.Submission.server_id == sub.server_id, m.Submission.problem_id == sub.problem_id)
             .order_by(m.Submission.submit_time, m.Submission.submission_id)).all()
@@ -115,7 +125,7 @@ def legacy_fingerprint(sub: m.Submission, data: dict) -> str:
 
 
 def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnalysis | None:
-    data = context(s, sub, info)
+    data = context(s, sub, info, with_history=False)
     if not data["code"].strip():
         return None
     fingerprint = input_fingerprint(sub, data)
@@ -127,7 +137,7 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
     row = cache[scope].get(fingerprint)
     # Nested transaction handles simultaneous student/teacher requests without rolling back their other work.
     if row is None:
-        previous = cache[scope].get(historical_fingerprint(sub, data)) or cache[scope].get(legacy_fingerprint(sub, data))
+        previous = cache[scope].get(legacy_fingerprint(sub, data))
         saved = copy.deepcopy(previous.result) if previous and previous.state == "ready" else {}
         if not saved:
             for candidate in cache[scope].values():
@@ -135,21 +145,31 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
                         "ready", VERSION, config.DEEPSEEK_MODEL, sub.server_id, sub.problem_id):
                     continue
                 original = s.get(m.Submission, (candidate.server_id, candidate.submission_id))
-                old = context(s, original) if original else None
-                if old and {k:v for k,v in old.items() if k != "history"} == {k:v for k,v in data.items() if k != "history"} \
-                        and candidate.fingerprint in (input_fingerprint(original, old), historical_fingerprint(original, old)):
+                if not original or context(s, original, info, with_history=False) != data:
+                    continue
+                # Current fingerprints were looked up above; only a matching legacy work needs its old history.
+                if candidate.fingerprint == historical_fingerprint(original, context(s, original, info)):
+                    previous = candidate
                     saved = copy.deepcopy(candidate.result)
                     break
         try:
             with s.begin_nested():
-                row = m.CodeAnalysis(user_id=sub.user_id, course=course, server_id=sub.server_id,
-                                     problem_id=sub.problem_id, submission_id=sub.submission_id, fingerprint=fingerprint,
-                                     version=VERSION, model=config.DEEPSEEK_MODEL,
-                                     state="ready" if complete(saved) else "pending",
-                                     result=saved,
-                                     retry_at=(sub.submit_time + SETTLE) if sub.judgement != "AC" and sub.submit_time else None)
-                s.add(row)
-                s.flush()
+                if previous is not None and previous.version == VERSION and complete(saved):
+                    # Only the fingerprint convention changed. Keep the original result and all references to its ID.
+                    old_fingerprint = previous.fingerprint
+                    previous.fingerprint = fingerprint
+                    row = previous
+                    s.flush()
+                    cache[scope].pop(old_fingerprint, None)
+                else:
+                    row = m.CodeAnalysis(user_id=sub.user_id, course=course, server_id=sub.server_id,
+                                         problem_id=sub.problem_id, submission_id=sub.submission_id, fingerprint=fingerprint,
+                                         version=VERSION, model=config.DEEPSEEK_MODEL,
+                                         state="ready" if complete(saved) else "pending",
+                                         result=saved,
+                                         retry_at=(sub.submit_time + SETTLE) if sub.judgement != "AC" and sub.submit_time else None)
+                    s.add(row)
+                    s.flush()
         except IntegrityError:
             row = s.scalar(select(m.CodeAnalysis).where(m.CodeAnalysis.user_id == sub.user_id,
                            m.CodeAnalysis.course == course, m.CodeAnalysis.fingerprint == fingerprint))
@@ -178,25 +198,25 @@ def complete(result: dict) -> bool:
 
 def incremental_context(s: Session, sub: m.Submission, course: str, data: dict) -> tuple[dict, int | None]:
     """只带本题最近的已存结论、实际改动和它之后的新稿；当前完整代码仍是评分依据。"""
-    candidates = s.scalars(select(m.CodeAnalysis).where(m.CodeAnalysis.user_id == sub.user_id,
-        m.CodeAnalysis.course == course, m.CodeAnalysis.server_id == sub.server_id,
-        m.CodeAnalysis.problem_id == sub.problem_id, m.CodeAnalysis.state == "ready",
-        m.CodeAnalysis.model == config.DEEPSEEK_MODEL))
-    prior = []
     cutoff = (sub.submit_time, sub.submission_id)
-    for row in candidates:
-        old = s.get(m.Submission, (row.server_id, row.submission_id))
-        if old and old.submit_time and sub.submit_time and (old.submit_time, old.submission_id) < cutoff and row.result:
-            prior.append((old, row))
-    if not prior:
-        output = copy.deepcopy(data)
+    prior = s.execute(select(m.Submission, m.CodeAnalysis).join(m.CodeAnalysis,
+        (m.Submission.server_id == m.CodeAnalysis.server_id) & (m.Submission.submission_id == m.CodeAnalysis.submission_id))
+        .where(m.CodeAnalysis.user_id == sub.user_id, m.CodeAnalysis.course == course,
+               m.CodeAnalysis.server_id == sub.server_id, m.CodeAnalysis.problem_id == sub.problem_id,
+               m.CodeAnalysis.state == "ready", m.CodeAnalysis.version == VERSION,
+               m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
+               tuple_(m.Submission.submit_time, m.Submission.submission_id) < cutoff)
+        .order_by(m.Submission.submit_time.desc(), m.Submission.submission_id.desc(), m.CodeAnalysis.id.desc())
+        .limit(1)).first() if sub.submit_time else None
+    if prior is None:
+        output = copy.deepcopy(context(s, sub))
         # 当前稿已经以 currentSubmission 提供，不在历史里重复抄一遍。
         if output.get("history") and output["history"][-1] == {"code": data["code"], "result": data["result"]}:
             output["history"].pop()
         return output, None
-    old, baseline = max(prior, key=lambda pair: (pair[0].submit_time, pair[0].submission_id))
-    student = s.get(m.Student, sub.user_id)
-    clean = lambda code: llm.strip_identity(code, sub.user_id, student.name if student else "")
+    old, baseline = prior
+    name = _student_name(s, sub.user_id)
+    clean = lambda code: llm.strip_identity(code, sub.user_id, name)
     original = clean(source_text(s, old.server_id, old.submission_id) or "")
     history = []
     revisions = s.scalars(select(m.Submission).where(m.Submission.user_id == sub.user_id,
@@ -433,7 +453,7 @@ def run_pending() -> int:
             # Removed teachers/classes do not create new paid background work.
             if not catalog.is_visible(s, row.user_id, row.server_id, row.problem_id, course=row.course):
                 continue
-            data = context(s, sub)
+            data = context(s, sub, with_history=False)
             if not data["code"].strip():
                 row.state, row.updated_at = "unavailable", now
                 continue

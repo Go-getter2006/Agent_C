@@ -19,10 +19,10 @@ import time
 from collections import OrderedDict
 from typing import Any, Callable
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
-from .. import db, mastery
+from .. import accounts, db, mastery, progress
 from .. import models as m
 
 log = logging.getLogger("web.cache")
@@ -37,7 +37,7 @@ _VERSION_COLUMNS = (
     m.StuckPoint.id, m.QuizAttempt.id, m.QuizAttempt.finished_at, m.ChatMessage.id, m.ChatRound.last_message_at,
     m.AgentAssessment.id, m.GraphPosterior.updated_at, m.ModelWeights.updated_at,
     m.PredictionLog.id,
-    m.CodeAnalysis.updated_at,
+    m.CodeAnalysis.updated_at, m.ReviewItem.updated_at, m.AssignmentFit.fitted_at, m.MasteryParams.fitted_at,
     m.SubmissionLabel.id,
     m.CrossLink.reviewed_at, m.CrossLink.checked_at, m.Enrollment.id, m.ProblemLabel.id, m.ReviewItem.id,
 )
@@ -118,9 +118,9 @@ def _refresh(key: tuple, rebuild: Callable[[Session], Any]) -> bool:
 
 
 def cached(s: Session, key: tuple, build: Callable[[], Any], ttl: int = TTL,
-           rebuild: Callable[[Session], Any] | None = None) -> Any:
+           rebuild: Callable[[Session], Any] | None = None, *, version: tuple | None = None) -> Any:
     """rebuild：用另一个数据库会话重算这一页（给后台用）；没有就只能当场算。"""
-    version = data_version(s)
+    version = data_version(s) if version is None else version
     now = time.monotonic()
     with _lock:
         if rebuild is not None:
@@ -152,6 +152,55 @@ def cached(s: Session, key: tuple, build: Callable[[], Any], ttl: int = TTL,
             with _lock:
                 _inflight.pop(key, None)
             cold_done.set()
+
+
+def _progress_version(s: Session, uid: str, course: str) -> tuple:
+    """只检查本学生的事件与共用的课程资料。计数能发现删除的旧记录，最近更新时间能发现补录。"""
+    parts = []
+    def track(table, column, *conditions):
+        for aggregate in (func.count(), func.max(column)):
+            parts.append(select(aggregate).select_from(table).where(*conditions).scalar_subquery())
+
+    for table, column in ((m.SkillEvidence, m.SkillEvidence.id), (m.Submission, m.Submission.fetched_at),
+                          (m.StuckPoint, m.StuckPoint.id), (m.QuizAttempt, m.QuizAttempt.finished_at),
+                          (m.ChatRound, m.ChatRound.last_message_at), (m.AgentAssessment, m.AgentAssessment.id),
+                          (m.ReviewItem, m.ReviewItem.updated_at)):
+        track(table, column, table.user_id == uid)
+    # 创建 pending 恰好发生在第一次构建中，提交版本已覆盖它；worker 的所有后续状态变动单独跟踪。
+    track(m.CodeAnalysis, m.CodeAnalysis.updated_at, m.CodeAnalysis.user_id == uid,
+          m.CodeAnalysis.course == course, m.CodeAnalysis.state != "pending")
+    for table, column in ((m.SourceSnapshot, m.SourceSnapshot.fetched_at), (m.SubmissionLabel, m.SubmissionLabel.id)):
+        join = m.Submission.__table__.join(table, (table.server_id == m.Submission.server_id) &
+                                           (table.submission_id == m.Submission.submission_id))
+        track(join, column, m.Submission.user_id == uid)
+    for column in (m.ProblemLabel.id, m.Problem.fetched_at, m.ProblemText.fetched_at, m.ProblemText.tidied_at,
+                   m.CrossLink.reviewed_at, m.CrossLink.checked_at, m.MasteryParams.fitted_at, m.AssignmentFit.fitted_at):
+        parts.append(select(func.max(column)).scalar_subquery())
+    return (id(s.get_bind()), *s.execute(select(*parts)).one())
+
+
+def learning_progress(s: Session, uid: str, course: str, *, class_keys=None) -> dict:
+    """同一学生、课程和实际可见作业共享画像；每个请求先重新核对授权。"""
+    authorized = accounts.student_class_scope(uid, course)
+    if class_keys is not None:
+        scope = authorized.subquery()
+        authorized = select(scope.c.server_id, scope.c.class_id).where(
+            tuple_(scope.c.server_id, scope.c.class_id).in_(class_keys))
+    scope = authorized.subquery()
+    c, cc, cp = m.Contest, m.ContestClass, m.ContestProblem
+    rows = s.execute(select(c.server_id, c.contest_id, c.title, c.end_time, cp.problem_id).select_from(c)
+        .join(cc, (cc.server_id == c.server_id) & (cc.contest_id == c.contest_id))
+        .join(scope, (scope.c.server_id == cc.server_id) & (scope.c.class_id == cc.class_id))
+        .outerjoin(cp, (cp.server_id == c.server_id) & (cp.contest_id == c.contest_id))).all()
+    contests = {(srv, cid, title, end) for srv, cid, title, end, _ in rows}
+    visible = {(srv, pid) for srv, _, _, _, pid in rows if pid is not None}
+    assignments = frozenset((srv, cid, pid) for srv, cid, _, _, pid in rows)
+    key = ("student-progress", uid, course, frozenset(contests), assignments)
+    if mastery.MEMO not in s.info:
+        mastery.memoize(s)
+    return cached(s, key, lambda: progress.build(s, uid, course, visible=visible,
+                  contests={(srv, cid) for srv, cid, _, _ in contests}), ttl=REFRESH,
+                  version=_progress_version(s, uid, course))
 
 
 def prewarm(key: tuple, rebuild: Callable[[Session], Any]) -> None:

@@ -2854,6 +2854,18 @@
 .model-explanation p { margin-block-start: var(--sp-10); line-height: 1.75; }
 .model-explanation .table-scroll { margin-block-start: var(--sp-12); }
 .model-formula { padding: var(--sp-12); background: var(--surface-2); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.review-skill-toggle {
+  display: inline-flex; align-items: center; gap: .35rem; text-align: start; color: inherit;
+  background: transparent; border: 0; padding: .25rem 0; font: inherit; cursor: pointer;
+}
+.review-skill-toggle svg { flex: none; }
+.review-skill-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.review-skill-people { display: grid; gap: .5rem; max-height: 18rem; overflow-y: auto; }
+.review-skill-people li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
+.review-skills tbody tr[hidden] { display: none; }
+@media (max-width: 600px) {
+  .table.review-skills :is(th, td) { padding-inline: .4rem; }
+}
 .chart-toggle { display: inline-flex; align-items: center; gap: var(--sp-6); min-height: 36px; padding: var(--sp-4) var(--sp-6); border: 1px solid transparent; border-radius: var(--r-sm); background: none; font: inherit; color: var(--ink-2); }
 .chart-toggle:hover, .chart-toggle:focus-visible { border-color: var(--line-strong); }
 .chart-toggle[aria-pressed="false"] { color: var(--ink-disabled); text-decoration: line-through; }

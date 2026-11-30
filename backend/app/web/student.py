@@ -744,7 +744,8 @@ def quiz_run(attempt_id: int, body: RunBody, user: m.User = Depends(student),
 # ------------------------------------------------------------ 学情
 @router.get("/progress")
 def progress_page(user: m.User = Depends(student), s: Session = Depends(get_session)) -> dict:
-    return progress.build(s, user.student_id, user.course)
+    from . import cache
+    return cache.learning_progress(s, user.student_id, user.course)
 
 
 # ------------------------------------------------------------ 复习

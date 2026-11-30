@@ -209,11 +209,13 @@ def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[
     return rows[:top]
 
 
-def activity_block(snap: Snapshot) -> dict:
+def activity_block(snap: Snapshot, contests: set | None = None) -> dict:
     """做题情况：每个作业的完成进度；首次提交通过率；平均每题提交几次；按周的变化。"""
     homeworks = []
     for c in sorted(catalog.visible_contests(snap.s, snap.user_id, snap.course),
                     key=lambda c: (c.end_time is not None and c.end_time < snap.now, c.end_time or snap.now)):
+        if contests is not None and (c.server_id, c.contest_id) not in contests:
+            continue
         pids = catalog.contest_problem_ids(snap.s, c.server_id, c.contest_id)
         keys = [(c.server_id, pid) for pid in pids if (c.server_id, pid) in snap.info]
         homeworks.append({
@@ -313,7 +315,8 @@ def foundation_block(snap: Snapshot) -> list[dict]:
     return out[:6]
 
 
-def build(s: Session, user_id: str, course: str = "C", visible: set | None = None) -> dict:
+def build(s: Session, user_id: str, course: str = "C", visible: set | None = None,
+          *, contests: set | None = None) -> dict:
     from . import portrait
     snap = Snapshot(s, user_id, course=course, visible=visible)
     errors = error_block(snap)
@@ -321,7 +324,7 @@ def build(s: Session, user_id: str, course: str = "C", visible: set | None = Non
     for row in errors:
         row.pop("_code", None)
         row.pop("_key", None)
-    activity = activity_block(snap)
+    activity = activity_block(snap, contests)
     weeks = activity["weeks"]
     rv = review.summary(s, user_id, snap.now, course)
     levels = [state.level for state in snap.kp.values()]

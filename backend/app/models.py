@@ -880,6 +880,15 @@ class PredictionLog(Base):
     params_version: Mapped[str] = mapped_column(String(24), default="")
 
 
+class AssignmentFit(Base):
+    __tablename__ = "assignment_fits"
+    course: Mapped[str] = mapped_column(String(8), primary_key=True)
+    week: Mapped[str] = mapped_column(String(16), primary_key=True)
+    weight: Mapped[float] = mapped_column(Float)
+    report: Mapped[dict] = mapped_column(JSON)
+    fitted_at: Mapped[Dt] = _ts()
+
+
 class MasteryParams(Base):
     """每周学一次的掌握程度参数（app/learn.py）：每类证据的系数、半衰期的起点和增长率。学完冻结，下一周都用这一版。
     learned 为假表示数据不够、用的还是经验值。nll_prior / nll_fit：拟合用的那些机会上，经验值和新参数的平均对数损失。"""

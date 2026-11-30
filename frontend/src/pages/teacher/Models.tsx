@@ -5,8 +5,8 @@ import ExamReplay from "./ExamReplay";
 import ModelComparison, { type ComparisonReport } from "./ModelComparison";
 import ModelGuide from "./ModelGuide";
 import ModelNavigation, { type ModelSection } from "./ModelNavigation";
-import { useState } from "react";
-import { FlaskConical } from "lucide-react";
+import { useId, useState } from "react";
+import { ChevronRight, FlaskConical } from "lucide-react";
 import { get } from "../../api";
 import { Card, Empty, Loading, Problem } from "../../components/ui";
 import { useLoad } from "../../lib/hooks";
@@ -41,7 +41,7 @@ export interface GraphData {
   scoringRules: { model: string; mastered: number; basic: number; copyFactor: number; secondaryTested: number;
     secondaryIncidental: number; resolvedFailure: number; repeatedFailure: number };
   scoreBreakdown: { userId: string; name: string; score: number | null; quality: number | null;
-    coveredProblems: number; totalProblems: number; coveredTopics: number; totalTopics: number; scoredTopics: number }[];
+    passedProblems: number; coveredProblems: number; totalProblems: number; coveredTopics: number; totalTopics: number; scoredTopics: number }[];
 }
 
 /** 几周合起来的 Brier：按每周的预测条数加权。 */
@@ -151,7 +151,7 @@ function MasteryParams({ d }: { d: GraphData }) {
   );
 }
 
-export default function Models({ cls }: { cls: ClassInfo }) {
+function ResearchModels({ cls }: { cls: ClassInfo }) {
   const { classes, tick } = useClasses();   // 数据变了才重取（common.tsx 的 useVersionTicks）
   const data = useLoad(() => get<GraphData>(`/api/teacher/classes/${cls.key}/graph`), [cls.key, tick], 0, false, `t:models:${cls.key}`, String(tick));
   const [comparison, setComparison] = useState<ComparisonReport | null>(null);
@@ -292,4 +292,66 @@ export default function Models({ cls }: { cls: ClassInfo }) {
       </section>
     </div>
   );
+}
+
+type FollowUp = {
+  rows: {code: string; skill: string; people: Record<string, {name: string; reasons: string[]; completed: number; right: number}>;
+    active: number; due: number; completed: number; right: number}[];
+  calibration: {weight: number; learned: boolean; week?: string; split?: string; train?: number; trainStudents?: number;
+    validation?: number; validationStudents?: number; reason?: string; candidate?: number; brier?: Record<string, number>;
+    deltaBrier95?: [number, number] | null};
+};
+
+function InterventionRow({row}: {row: FollowUp["rows"][number]}) {
+  const [open, setOpen] = useState(false);
+  const detailsId = useId();
+  return <>
+    <tr><td><button className="review-skill-toggle" aria-expanded={open} aria-controls={detailsId}
+      onClick={() => setOpen(!open)}><ChevronRight size={14} aria-hidden/>{row.skill}</button></td>
+      <td>{Object.keys(row.people).length}</td><td>{row.due} / {row.active}</td>
+      <td>{row.completed ? `${row.right} / ${row.completed}` : "尚无作答"}</td></tr>
+    <tr hidden={!open} id={detailsId}><td colSpan={4}><ul className="review-skill-people">
+      {Object.entries(row.people).map(([id,p]) => <li key={id}>
+        <StaffLink className="link" to={`/students/${id}`}>{p.name}</StaffLink>
+        <span>{p.reasons.join("、")}</span>
+        <span>{p.completed ? `答对 ${p.right} / ${p.completed} 次` : "尚无作答"}</span></li>)}
+    </ul></td></tr>
+  </>;
+}
+
+export default function Models({cls}: {cls: ClassInfo}) {
+  const {tick} = useClasses();
+  const [research, setResearch] = useState(false);
+  const result = useLoad(() => get<FollowUp>(`/api/teacher/classes/${cls.key}/interventions`),
+    [cls.key, tick], 0, false, `dev:interventions:${cls.key}`, String(tick));
+  const data = result.data;
+  if (!data) return result.error ? <Problem message={result.error} onRetry={result.reload}/> : <Loading what="正在读取复习安排"/>;
+  const fit = data.calibration;
+  return <div className="stack">
+    <Card title="技能复习进展" sub="按到期项数排序。展开技能可看每位学生的复习原因和作答结果。" bodyClass="">
+      {data.rows.length === 0 ? <Empty title="本班暂未记录复习项"/> :
+        <div className="table-scroll"><table className="table review-skills"><thead><tr>
+          <th>复习技能</th><th>人数</th><th>到期 / 在排</th><th>答对 / 完成</th></tr></thead>
+          <tbody>{data.rows.map(g => <InterventionRow key={`${cls.key}:${g.code}`} row={g}/>)}</tbody></table></div>}
+    </Card>
+    <Card title="作业综合分" sub={`${fit.week || "当前"} · ${fit.learned ? "按新题首交校准" : "暂用等权"}`}>
+      <p className="model-formula">通过率 × {(100*fit.weight).toFixed(1)}% ＋ 已练知识点掌握均分 × {(100*(1-fit.weight)).toFixed(1)}%</p>
+      <p>两项均按百分制。薄弱技能分别安排复习，综合分只描述整体表现。</p>
+      {fit.week && <details><summary>查看权重验证</summary>
+        {fit.split && <p>{fit.split} 前的 {fit.train} 条首交用于训练{fit.trainStudents != null && `（${fit.trainStudents} 名学生）`}。
+          从当天起的 {fit.validation} 条首交用于验证{fit.validationStudents != null && `（${fit.validationStudents} 名学生）`}。</p>}
+        {fit.reason === "insufficientData" && <p>本期可用训练或验证样本不足，沿用原有权重。</p>}
+        {fit.reason === "noClearImprovement" && <p>新权重在后续新题上的优势尚不明确，本期沿用原有权重。</p>}
+        {fit.reason === "validated" && <p>相较原有权重，新权重在验证集上的预测误差更低，本期已启用。</p>}
+        {fit.brier && <p>Brier 分数越低，预测概率与首交结果越接近。候选权重 {fit.brier.candidate.toFixed(3)}
+          {fit.brier.incumbent != null && `，原有权重 ${fit.brier.incumbent.toFixed(3)}`}，等权 {fit.brier.equal.toFixed(3)}，只用通过率 {fit.brier.passed.toFixed(3)}，只用掌握均分 {fit.brier.knowledge.toFixed(3)}
+          {fit.brier.constant != null && `。对所有人固定预测训练集首交通过率时，Brier 为 ${fit.brier.constant.toFixed(3)}`}。</p>}
+        {fit.deltaBrier95 && <p>按学生配对重抽样，候选权重减去原有权重的 Brier 差值 95% 区间为
+          {" "}[{fit.deltaBrier95.map(n => n.toFixed(4)).join(", ")}]。上限小于 0 时启用新权重。</p>}
+      </details>}
+    </Card>
+    <details className="card card-body" onToggle={e => setResearch(e.currentTarget.open)}><summary>研究对照与考试回算</summary>
+      {research && <ResearchModels key={cls.key} cls={cls}/>}
+    </details>
+  </div>;
 }

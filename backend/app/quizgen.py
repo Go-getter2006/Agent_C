@@ -11,7 +11,8 @@
 - 用谁的代码：刚通过、第一次复习 → 用他自己通过的代码；之后的复习 → 换一个场景（迁移）；
 - 把握习惯：常“很有把握却答错”的学生，对错都可以时出有错的题，帮他校准。
 
-生成器，按规划的顺序试，前一个出不了就用下一个：
+正式复习由模型按规划出题并运行验证；离线演示班使用已验证的演示题库。
+其他小题可按规划依次尝试下列生成器：
 1. own_code：拿他自己通过的代码，在和这个技能有关的那一行做一处改动（变异），比如把 max = a[0] 改成 max = 0、
    把 < 改成 <=、把 i = 1 改成 i = 0。改动后是对是错由运行决定：在程序自己造的输入上和他原来的代码比输出。
    显示其中相关的 ≤10 行（用原来的行号），整个程序就是模板。附件一例二“第 6 行改成 i = 0，结果还对吗”就是这种题。
@@ -720,7 +721,7 @@ def from_llm(s: Session, plan: Plan, rng: random.Random) -> m.QuizItem | None:
             f"【他代码里的变量名】{json.dumps(names, ensure_ascii=False)}\n【场景】{scene or '自选一个和这个技能有关的日常场景'}")
     try:
         d = llm.call_json("quizgen", course_prompt(_SYSTEM, course_of(plan.skill or "C")), user, validate,
-                          retries=1, max_tokens=1200)
+                          retries=1, max_tokens=None)
     except llm.LLMUnavailable:
         return None
     correct = str(d["correct_code"]).strip("\n")
@@ -827,11 +828,22 @@ def generate(s: Session, user_id: str, skill: str, reason: str, origin: tuple[in
     if trace is not None:
         trace.update(plan=plan, tried=[])
     order: list[Callable] = []
-    if plan.prefer_own:
-        order.append(from_own_code)
-    if llm.available():
-        order.append(from_llm)
-    order += [from_template, from_bank]
+    if reason == "review":
+        sources = select(m.Server.code).join(m.Enrollment, m.Enrollment.server_id == m.Server.id).where(
+            m.Enrollment.user_id == user_id, m.Enrollment.course == course_of(skill),
+            m.Enrollment.status == "active")
+        if origin is not None:
+            sources = sources.where(m.Server.id == origin[0])
+        if set(s.scalars(sources.distinct())) == {"demo"}:
+            order.append(from_bank)
+        if llm.available():
+            order.append(from_llm)
+    else:
+        if plan.prefer_own:
+            order.append(from_own_code)
+        if llm.available():
+            order.append(from_llm)
+        order += [from_template, from_bank]
     for gen in order:
         db.release(s)   # 出题要跑沙箱、可能调大模型：已经写的先提交，不拿着 SQLite 的写锁等
         try:

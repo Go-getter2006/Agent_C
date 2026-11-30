@@ -130,6 +130,8 @@ class SkillState:
     last_kind: str = ""              # independent 独立做对 / helped 靠提示或示例才过 / failed 没过 / copied 疑似雷同
     # v2：每条证据的“贡献”(类别键, 会还是不会, 基数, 距今天数)；S、F = Σ 基数 × 这类的系数 × 0.5^(天数/半衰期)
     contrib: list = field(default_factory=list, repr=False)
+    sources: list[str] = field(default_factory=list, repr=False)
+    by_source: dict = field(default_factory=dict, repr=False)
     hl_exp: int = 0                  # 半衰期的指数：间隔开的独立成功天数 − 1 − 失败次数
     params_version: str = ""
 
@@ -369,8 +371,12 @@ def apply_params(st: SkillState, params: Params, decay: bool = True) -> None:
     h = params.half_life(st.hl_exp)
     st.half_life, st.params_version = h, params.version
     st.s = st.f = 0.0
-    for key, success, base, age in st.contrib:
+    st.by_source.clear()
+    for idx, (key, success, base, age) in enumerate(st.contrib):
         w = base * params.scale(key) * (0.5 ** (age / h) if decay else 1.0)
+        if st.sources:
+            event = (st.sources[idx], success)
+            st.by_source[event] = max(st.by_source.get(event, 0.), w)
         if success:
             st.s += w
         else:
@@ -478,6 +484,7 @@ def _skill_states_v2(s: Session, user_id: str, at: dt.datetime, decay: bool,
         for r in rows:
             days = max(0.0, (at - r.ts).total_seconds() / 86400.0)
             w = r.weight * (r.reliability if r.reliability is not None else 1.0) * cfg["event_scale"].get(r.event_type, 1.0)
+            st.sources.append(r.source_key)
             sign = "+" if r.success else "-"
             if r.event_type in AGENT_EVENTS:   # 智能体评估：只改估计值，不算练过
                 st.contrib.append((r.event_type + sign, bool(r.success), w, days))
@@ -491,6 +498,7 @@ def _skill_states_v2(s: Session, user_id: str, at: dt.datetime, decay: bool,
                 st.contrib.append(("submit_failed:repeated-" if repeated else "submit_failed:resolved-", False,
                                    w * cfg["repeated_fail_factor" if repeated else "resolved_fail_factor"], days))
                 if fixed_by not in pass_keys and fixed_by not in credited_fixes:
+                    st.sources.append(fixed_by)
                     st.contrib.append(("fix_credit+", True, w * cfg["resolved_fix_credit"], days))
                     credited_fixes.add(fixed_by)
             elif r.success:
@@ -579,8 +587,12 @@ def kp_states(s: Session, user_id: str, model: str | None = None, with_predicted
 
 
 def _kp_states(s: Session, user_id: str, model: str, with_predicted: bool) -> dict[str, KpState]:
+    return group_skills(skill_states(s, user_id, model=model, with_predicted=with_predicted), model)
+
+
+def group_skills(skills: dict[str, SkillState], model: str) -> dict[str, KpState]:
     out: dict[str, KpState] = {}
-    for st in skill_states(s, user_id, model=model, with_predicted=with_predicted).values():
+    for st in skills.values():
         kp = out.setdefault(kp_of_skill(st.code), KpState(kp_of_skill(st.code)))
         kp.skills.append(st)
     for kp in out.values():
@@ -604,8 +616,13 @@ def _kp_states(s: Session, user_id: str, model: str, with_predicted: bool) -> di
         kp.last_kind = latest.last_kind
         if model == "v2":
             kp.lower = (sum((x.s + x.f) * x.interval[0] for x in real) / total) if total > 0 else min(x.interval[0] for x in real)
-            if kp.score is None:   # 证据都衰减没了：按各技能的分数平均
-                kp.score = sum(x.score for x in real) / len(real)
+            # 同一作答在同一知识点命中主次技能时只保留最大分量，整个知识点共享一份中性先验。
+            opportunities = {}
+            for skill in real:
+                for event, weight in skill.by_source.items():
+                    opportunities[event] = max(opportunities.get(event, 0.), weight)
+            yes = sum(w for (_, success), w in opportunities.items() if success)
+            kp.score = (1 + yes) / (2 + sum(opportunities.values()))
             kp.level = level_from_score(kp.score, sum(x.events for x in real), kp.raw)
         else:
             kp.level = level_of(kp.p, kp.evidence, kp.raw, latest.last_independent_success)

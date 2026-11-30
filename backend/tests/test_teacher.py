@@ -35,10 +35,37 @@ def dev(c, course="C"):
     return c.post("/api/auth/login", json={"loginName": "dev-test", "password": "dev-pass", "course": course})
 
 
+def test_interventions_count_completed_linked_reviews(client, demo):
+    with db.session_scope() as s:
+        sample = s.scalars(select(m.QuizItem)).first()
+        def review_item(skill):
+            row = m.ReviewItem(user_id=UID, skill_code=skill, origin="recurrence", origin_server_id=demo["server_id"])
+            s.add(row)
+            s.flush()
+            return row
+        item = review_item("C-test")
+        review_item("D-test")
+        for uid, reason, state, correct, skipped in [
+                (UID, "review", "done", True, False), (UID, "review", "done", False, False),
+                (UID, "review", "done", False, True), (UID, "review", "judge", None, False),
+                (UID, "after_pass", "done", True, False), ("other", "review", "done", True, False)]:
+            s.add(m.QuizAttempt(user_id=uid, item_id=sample.id, quiz_type="JUDGE", review_item_id=item.id,
+                                skill_code=item.skill_code, reason=reason, state=state, correct=correct, skipped=skipped))
+    assert dev(client).status_code == 200
+    rows = client.get(f"/api/teacher/classes/c{demo['server_id']}-31/interventions").json()["rows"]
+    row = next(r for r in rows if r["code"] == "C-test")
+    assert (row["right"], row["completed"]) == (1, 2)
+    assert list(row["people"]) == [UID]
+    assert row["people"][UID]["right"] == 1 and row["people"][UID]["completed"] == 2
+    assert row["people"][UID]["reasons"] == ["改正后又出现了同样的错误"]
+    assert not any(r["code"] == "D-test" for r in rows)
+
+
 def test_roles_are_separated(client):
     assert login(client, UID).json()["role"] == "student"
     for path in ("/api/teacher/classes", "/api/teacher/sources", f"/api/teacher/students/{UID}",
-                 "/api/teacher/classes/c1-31/overview", "/api/teacher/classes/c1-31/graph"):
+                 "/api/teacher/classes/c1-31/overview", "/api/teacher/classes/c1-31/graph",
+                 "/api/teacher/classes/c1-31/interventions"):
         assert client.get(path).status_code == 403, path
     client.post("/api/auth/logout")
     assert login(client, "demo-teacher").json() == {"role": "teacher", "name": "演示教师", "course": "C"}
@@ -49,7 +76,7 @@ def test_roles_are_separated(client):
 def test_research_and_data_only_for_developer(client, demo):
     """老师只有“班级”一块；研究（模型检验、理解评估、求助效果）和数据（日志申请、数据源）只给开发者账号。"""
     key = f"c{demo['server_id']}-31"
-    research = [f"/api/teacher/classes/{key}/graph", f"/api/teacher/classes/{key}/rating",
+    research = [f"/api/teacher/classes/{key}/graph", f"/api/teacher/classes/{key}/interventions", f"/api/teacher/classes/{key}/rating",
                 f"/api/teacher/classes/{key}/help", f"/api/teacher/classes/{key}/exam-replay?exam=2026-11-20T16:00:00Z", "/api/teacher/logs", "/api/teacher/sources"]
     login(client, "demo-teacher")
     for path in research:

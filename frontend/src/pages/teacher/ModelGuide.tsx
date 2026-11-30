@@ -17,7 +17,7 @@ export default function ModelGuide({ d }: { d: GraphData }) {
         <summary>技能与知识点掌握分</summary>
         <p>当前配置为 {rules.model}。先把与技能相关的行为记成正面证据 S 和负面证据 F。每条证据依次乘事件分量、可信度、每周学习的系数，以及时间衰减。</p>
         <p className="model-formula">技能掌握分 = 100 × (1 + S) ÷ (2 + S + F)</p>
-        <p>忽略衰减和额外系数时，一次分量为 1 的成功得到 66.7 分，两次得到 75 分。知识点内各细技能再按有效证据量 S + F 加权平均。</p>
+        <p>忽略衰减和额外系数时，一次分量为 1 的成功得到 66.7 分，两次得到 75 分。知识点合并旗下技能的实际证据。同一来源、同一方向取最大权重，再用同一公式计算一次。</p>
         <p>四舍五入后，{rules.mastered} 分及以上为已掌握，{rules.basic} 至 {rules.mastered - 1} 分为基本掌握，更低为待加强。实际作答记录或证据量不足时显示还没练到。</p>
         <div className="table-scroll"><table className="table"><thead><tr><th scope="col">行为</th><th scope="col">默认证据基数与调整</th></tr></thead><tbody>
           <tr><td>首交通过，系统内未记录求助</td><td>正面证据 1</td></tr>
@@ -32,20 +32,18 @@ export default function ModelGuide({ d }: { d: GraphData }) {
         <p>旧证据按 0.5^(间隔天数 ÷ 半衰期) 衰减。半衰期随隔天成功和失败情况调整，各类系数每周拟合并冻结，实际版本见下方参数表。以上分数与阈值需要通过后续独立表现持续验证。</p>
       </details>
       <details className="model-explanation">
-        <summary>作业综合分为什么会偏低</summary>
-        <p className="model-formula">作业综合分 = 已练知识点平均掌握分 × (题目覆盖率 + 知识点覆盖率) ÷ 2</p>
-        <p>题目覆盖率按有明确评测结果的不同题目计数；知识点覆盖率按这些题涉及的知识点计数。同一题重复提交只覆盖一道题。当前分母是班级布置的全部不同题目及其知识点，包含后续布置的作业。</p>
-        <p>这里先对有评分的已练知识点等权平均；每个知识点内部，再按细技能的证据量加权。练过某个知识点的相关题目，表示覆盖了它；这一步也计入尚未通过的题目。</p>
-        <p>例如，已练部分平均 80 分，题目覆盖 40%，知识点覆盖 60%，得到 80 × (0.4 + 0.6) ÷ 2 = 40 分。分数降低主要来自覆盖不足。查看学生情况时应同时看掌握质量和覆盖数量。</p>
+        <summary>作业综合分与知识掌握</summary>
+        <p className="model-formula">作业综合分 = 100 × [w × 作业通过率 + (1 − w) × 已练知识点掌握均值]</p>
+        <p>同一题只计一次。两项证据齐备后计分。权重按课程用后续新题首交校准。尚未通过的题和未做的题都计入作业总数；难点诊断另看学生在各技能上的表现。</p>
         <div className="table-scroll"><table className="table"><caption>当前班级的实际分数拆解</caption><thead><tr>
-          <th scope="col">学生</th><th scope="col" className="num">掌握均分</th><th scope="col">题目覆盖</th><th scope="col">知识点覆盖</th><th scope="col" className="num">综合分</th>
+          <th scope="col">学生</th><th scope="col" className="num">掌握均分</th><th>已通过</th><th scope="col">题目覆盖</th><th scope="col">知识点覆盖</th><th scope="col" className="num">综合分</th>
         </tr></thead><tbody>{d.scoreBreakdown.map(row => <tr key={row.userId}>
-          <td>{row.name}</td><td className="num">{row.quality ?? "—"}</td>
+          <td>{row.name}</td><td className="num">{row.quality ?? "—"}</td><td>{row.passedProblems}</td>
           <td>{row.coveredProblems} / {row.totalProblems} 题{row.totalProblems ? `（${(100 * row.coveredProblems / row.totalProblems).toFixed(1)}%）` : ""}</td>
           <td>{row.coveredTopics} / {row.totalTopics} 个{row.totalTopics ? `（${(100 * row.coveredTopics / row.totalTopics).toFixed(1)}%）` : ""}</td>
           <td className="num">{row.score ?? "—"}</td>
         </tr>)}</tbody></table></div>
-        <p>这张表使用当前班级作业范围与当前掌握分。计算时先使用完整精度，再将显示分数取整。上方日期筛选用于预测记录的检验。</p>
+        <p>这张表使用当前班级已开放作业范围与当前掌握分。计算时先使用完整精度，再将显示分数取整。上方日期筛选用于预测记录的检验。</p>
         <p>该分数用于概括作业练习范围与已练部分表现。课程考试成绩与这项诊断指标应分别报告。</p>
       </details>
       <details className="model-explanation">

@@ -27,6 +27,12 @@ def test_new_code_uses_saved_analysis_and_actual_delta(demo, monkeypatch):
         first = sub(s, sid, 951001, at, original)
         baseline_id = codequality.enqueue(s, first, "C").id
     assert codequality.run_pending() == 1
+    # The next work should read the actual baseline and intervening revisions only.
+    build_context = codequality.context
+    def check_context(*args, **kwargs):
+        assert kwargs.get("with_history") is False
+        return build_context(*args, **kwargs)
+    monkeypatch.setattr(codequality, "context", check_context)
     with db.session_scope() as s:
         second = sub(s, sid, 951002, at + dt.timedelta(minutes=1), current)
         codequality.on_submission(s, second)
@@ -68,10 +74,46 @@ def test_completed_old_fingerprint_is_reused_without_paid_work(demo, monkeypatch
         current = sub(s, sid, 953001, at, "int main(){return 3;}")
         data = codequality.context(s, current)
         saved = codequality.validate(output({1: data}), {1: data})[1]
-        s.add(m.CodeAnalysis(user_id=UID, course="C", server_id=sid, problem_id=current.problem_id,
+        legacy = m.CodeAnalysis(user_id=UID, course="C", server_id=sid, problem_id=current.problem_id,
             submission_id=current.submission_id, fingerprint=codequality.historical_fingerprint(current, data),
-            version=codequality.VERSION, model=codequality.config.DEEPSEEK_MODEL, state="ready", result=saved))
+            version=codequality.VERSION, model=codequality.config.DEEPSEEK_MODEL, state="ready", result=saved)
+        s.add(legacy)
+        s.flush()
+        legacy_id = legacy.id
     with db.session_scope() as s:
         row = codequality.enqueue(s, s.get(m.Submission, (sid, 953001)), "C")
         assert row.state == "ready" and row.result == saved
+        assert row.id == legacy_id and s.scalar(select(func.count()).select_from(m.CodeAnalysis)) == 1
     assert codequality.run_pending() == 0 and calls == []
+
+
+def test_progress_cache_reuses_student_and_teacher_scope_and_updates_on_own_work(demo, monkeypatch):
+    from app import accounts, progress
+    from app.web import cache
+
+    builds = []
+    build = progress.build
+    def tracked(*args, **kwargs):
+        builds.append(args[1])
+        return build(*args, **kwargs)
+    monkeypatch.setattr(progress, "build", tracked)
+    with db.session_scope() as s:
+        initial = cache.learning_progress(s, UID, "C")
+        classes = accounts.active_class_keys(s, UID, "C")
+        assert classes and initial["summary"]["total"]
+    with db.session_scope() as s:
+        assert cache.learning_progress(s, UID, "C", class_keys=classes) == initial
+    with db.session_scope() as s:
+        foreign = sub(s, demo["server_id"], 954000, db.now(), "int main(){return 1;}")
+        foreign.user_id = "another-student"
+    with db.session_scope() as s:
+        assert cache.learning_progress(s, UID, "C") == initial
+        assert builds == [UID]
+        empty = cache.learning_progress(s, UID, "C", class_keys=[])
+        assert empty["summary"]["total"] == 0 and empty["activity"]["homeworks"] == []
+    with db.session_scope() as s:
+        sub(s, demo["server_id"], 954001, db.now(), "int main(){return 2;}")
+    with db.session_scope() as s:
+        changed = cache.learning_progress(s, UID, "C")
+        assert changed["summary"]["thisWeek"] == initial["summary"]["thisWeek"] + 1
+        assert len(builds) == 3
