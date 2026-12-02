@@ -10,6 +10,12 @@ from app import catalog, codequality, db, llm, models as m, portrait, progress
 UID = "2500000001"
 
 
+@pytest.fixture(autouse=True)
+def legacy_cloud_contract(monkeypatch):
+    # Keep compatibility tests for archived model analyses independent of the active local engine.
+    monkeypatch.setattr(codequality, "ENGINE", "model")
+
+
 def sub(s, sid, ident, at, code, result="AC", pid=406):
     row = m.Submission(server_id=sid, submission_id=ident, user_id=UID, problem_id=pid,
                        submit_time=at, language="C", judgement=result, detail_status="done")

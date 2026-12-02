@@ -2,10 +2,17 @@
 import datetime as dt
 import json
 
+import pytest
+
 from sqlalchemy import func, select
 
 from app import codequality, db, llm, models as m
 from tests.test_portrait import UID, output, sub
+
+
+@pytest.fixture(autouse=True)
+def legacy_cloud_contract(monkeypatch):
+    monkeypatch.setattr(codequality, "ENGINE", "model")
 
 
 def worker(monkeypatch, calls):

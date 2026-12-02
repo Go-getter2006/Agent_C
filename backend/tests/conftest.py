@@ -247,3 +247,10 @@ def offline_chat_model(monkeypatch):
         return plan.guide_template(steps, i, tries), "demo"
     monkeypatch.setattr(plan, "guide", fake_guide)
     return original
+
+
+@pytest.fixture(autouse=True)
+def isolated_provider_quota(monkeypatch):
+    from app import provider_quota
+
+    monkeypatch.setattr(provider_quota, "_cache", {})

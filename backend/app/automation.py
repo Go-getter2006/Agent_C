@@ -74,7 +74,7 @@ def schedule_portraits() -> None:
         from . import codequality
         from concurrent.futures import ThreadPoolExecutor
 
-        if not llm.available():
+        if codequality.ENGINE != 'static' and not llm.available():
             return
         seeded = threading.Event()
 
