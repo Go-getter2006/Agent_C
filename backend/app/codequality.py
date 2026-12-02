@@ -1,6 +1,6 @@
 """代码画像量规 v1。按不同题等权，源码不变复用；网页请求不调用模型。
 
-自动分析有效班级学生的每周每题代表稿，每份新稿独立请求。
+自动分析有效班级学生的每周每题代表稿，采用本地语法树与行为统计。
 历史代表稿初始化后，新作品增量入队；结果按指纹持久保存。
 """
 from __future__ import annotations
@@ -21,7 +21,13 @@ from sqlalchemy.orm import Session
 from . import catalog, config, db, llm, models as m, pdftext
 from .xdoj.assemble import source_text
 
+ENGINE = "static"
 VERSION = "code-portrait-2"
+
+
+def analysis_model():
+    from . import code_metrics
+    return code_metrics.VERSION if ENGINE == "static" else config.DEEPSEEK_MODEL
 CONTEXT_VERSION = "incremental-code-1"
 SETTLE = dt.timedelta(minutes=10)  # 未通过稿先等连续修改稳定；通过稿无需等待。
 STYLE = {"layout": "排版规范", "naming": "命名清晰", "constants": "常量表达", "control": "控制结构",
@@ -71,6 +77,9 @@ def _student_name(s: Session, uid: str) -> str:
 
 
 def context(s: Session, sub: m.Submission, info=None, *, with_history: bool = True) -> dict:
+    if ENGINE == "static":
+        return {"code": source_text(s, sub.server_id, sub.submission_id) or "",
+                "language": sub.language, "result": sub.judgement, "history": []}
     memo = s.info.setdefault("codequality_context", {})
     key = (sub.server_id, sub.submission_id, with_history)
     if key in memo:
@@ -114,14 +123,14 @@ def input_fingerprint(sub: m.Submission, data: dict) -> str:
 
 def historical_fingerprint(sub: m.Submission, data: dict) -> str:
     """兼容旧版包含整段轨迹的指纹，不重算已保存的合格结果。"""
-    return hashlib.sha256(json.dumps([VERSION, config.DEEPSEEK_MODEL, sub.server_id, sub.problem_id, data],
+    return hashlib.sha256(json.dumps([VERSION, analysis_model(), sub.server_id, sub.problem_id, data],
                                      ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def legacy_fingerprint(sub: m.Submission, data: dict) -> str:
     """旧版的八项代码作品量规可以原样复用，只补新增的能力项。"""
     old = {key: value for key, value in data.items() if key != "history"}
-    return hashlib.sha256(json.dumps(["code-portrait-1", config.DEEPSEEK_MODEL, sub.server_id, sub.problem_id, old],
+    return hashlib.sha256(json.dumps(["code-portrait-1", analysis_model(), sub.server_id, sub.problem_id, old],
                                      ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -143,7 +152,7 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
         if not saved:
             for candidate in cache[scope].values():
                 if (candidate.state, candidate.version, candidate.model, candidate.server_id, candidate.problem_id) != (
-                        "ready", VERSION, config.DEEPSEEK_MODEL, sub.server_id, sub.problem_id):
+                        "ready", VERSION, analysis_model(), sub.server_id, sub.problem_id):
                     continue
                 original = s.get(m.Submission, (candidate.server_id, candidate.submission_id))
                 if not original or context(s, original, info, with_history=False) != data:
@@ -165,7 +174,7 @@ def enqueue(s: Session, sub: m.Submission, course: str, info=None) -> m.CodeAnal
                 else:
                     row = m.CodeAnalysis(user_id=sub.user_id, course=course, server_id=sub.server_id,
                                          problem_id=sub.problem_id, submission_id=sub.submission_id, fingerprint=fingerprint,
-                                         version=VERSION, model=config.DEEPSEEK_MODEL,
+                                         version=VERSION, model=analysis_model(),
                                          state="ready" if complete(saved) else "pending",
                                          result=saved,
                                          retry_at=(sub.submit_time + SETTLE) if sub.judgement != "AC" and sub.submit_time else None)
@@ -205,7 +214,7 @@ def incremental_context(s: Session, sub: m.Submission, course: str, data: dict) 
         .where(m.CodeAnalysis.user_id == sub.user_id, m.CodeAnalysis.course == course,
                m.CodeAnalysis.server_id == sub.server_id, m.CodeAnalysis.problem_id == sub.problem_id,
                m.CodeAnalysis.state == "ready", m.CodeAnalysis.version == VERSION,
-               m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
+               m.CodeAnalysis.model == analysis_model(),
                tuple_(m.Submission.submit_time, m.Submission.submission_id) < cutoff)
         .order_by(m.Submission.submit_time.desc(), m.Submission.submission_id.desc(), m.CodeAnalysis.id.desc())
         .limit(1)).first() if sub.submit_time else None
@@ -241,7 +250,7 @@ def incremental_context(s: Session, sub: m.Submission, course: str, data: dict) 
 
 def queue_next_student() -> bool:
     """按源码变动扫描已同步账号，逐人初始化或补入队列；本步骤不调用模型。"""
-    from .xdoj.store import get_state, set_state
+    from .xdoj.store import set_state
 
     with db.session_scope() as s:
         enrolled = select(m.Enrollment.id).where(
@@ -257,10 +266,11 @@ def queue_next_student() -> bool:
             .group_by(m.Submission.user_id, m.Server.course)).all()
         markers = dict(s.execute(select(m.SyncState.key, m.SyncState.value).where(
             m.SyncState.server_id == 0, m.SyncState.key.like("portrait_queue:%"))).all())
+        seeded = 0
         for uid, course, count, source_at, submission_at in accounts:
             key = "portrait_queue:" + hashlib.sha1(f"{uid}/{course}".encode()).hexdigest()
             visible = catalog.visible_problems(s, uid, course)
-            stamp = hashlib.sha256(json.dumps([VERSION, config.DEEPSEEK_MODEL, count,
+            stamp = hashlib.sha256(json.dumps([VERSION, analysis_model(), count,
                 str(source_at), str(submission_at), sorted(visible)]).encode()).hexdigest()
             if markers.get(key) == stamp or not visible:
                 continue
@@ -280,8 +290,11 @@ def queue_next_student() -> bool:
             for sub in sorted(representatives.values(), key=lambda row: row.submit_time, reverse=True):
                 enqueue(s, sub, course)
             set_state(s, 0, key, stamp)
-            return True
-    return False
+            s.commit()
+            seeded += 1
+            if seeded >= 16:
+                return True
+    return seeded > 0
 
 
 def on_submission(s: Session, sub: m.Submission) -> None:
@@ -461,7 +474,7 @@ def validate_response(data: dict, inputs: dict[int, dict]) -> tuple[dict, dict]:
 _claim_lock = threading.Lock()
 
 
-def run_pending() -> int:
+def _run_model_pending() -> int:
     """每次一份代表稿，避免整周量规输出被截断；没有密钥时不反复尝试。"""
     if not llm.available():
         return 0
@@ -470,7 +483,7 @@ def run_pending() -> int:
             now = db.now()
             # Repair the interrupted v1 week-sized requests automatically, retaining their audit records.
             legacy = s.scalar(select(m.CodeAnalysis).where(m.CodeAnalysis.version == "code-portrait-1",
-                m.CodeAnalysis.model == config.DEEPSEEK_MODEL, m.CodeAnalysis.state.in_(("retry", "failed")),
+                m.CodeAnalysis.model == analysis_model(), m.CodeAnalysis.state.in_(("retry", "failed")),
                 m.CodeAnalysis.error.contains("JSON 未完整返回")).order_by(m.CodeAnalysis.created_at.desc(), m.CodeAnalysis.id.desc()).limit(1))
             if legacy:
                 if catalog.is_visible(s, legacy.user_id, legacy.server_id, legacy.problem_id, course=legacy.course):
@@ -482,13 +495,13 @@ def run_pending() -> int:
                     legacy.state, legacy.updated_at = "disabled", now
             turns = select(m.CodeAnalysis.user_id, m.CodeAnalysis.course,
                 func.max(m.CodeAnalysis.updated_at).label("last_attempt")).where(
-                    m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
+                    m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == analysis_model(),
                     m.CodeAnalysis.attempts > 0).group_by(m.CodeAnalysis.user_id, m.CodeAnalysis.course).subquery()
             pending = list(s.scalars(select(m.CodeAnalysis).outerjoin(turns,
                 (turns.c.user_id == m.CodeAnalysis.user_id) & (turns.c.course == m.CodeAnalysis.course))
                 .join(m.Submission, (m.Submission.server_id == m.CodeAnalysis.server_id) &
                       (m.Submission.submission_id == m.CodeAnalysis.submission_id)).where(
-                m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == config.DEEPSEEK_MODEL,
+                m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == analysis_model(),
                 m.CodeAnalysis.state.in_(("pending", "retry", "running")), m.CodeAnalysis.attempts < 3,
                 (m.CodeAnalysis.retry_at.is_(None) | (m.CodeAnalysis.retry_at <= now)))
                 .order_by(turns.c.last_attempt.asc().nulls_first(), m.Submission.submit_time.desc(),
@@ -562,4 +575,53 @@ def run_pending() -> int:
             log.info("代码画像分析未完成，已保留待重试状态")
         finally:
             llm.flush_records(s)
+        return len(rows)
+
+
+def run_pending() -> int:
+    """本地批处理代表稿。模型格式的旧结果继续保留，生产画像采用静态分析。"""
+    if ENGINE != "static":
+        return _run_model_pending()
+    from . import code_metrics
+
+    with _claim_lock, db.session_scope() as s:
+        # 待付费的旧任务退出执行队列，保留内容、错误与已有结果供审计。
+        old = s.scalars(select(m.CodeAnalysis).where(
+            m.CodeAnalysis.model != analysis_model(),
+            m.CodeAnalysis.state.in_(("pending", "retry", "running", "failed")))).all()
+        for row in old:
+            row.state, row.updated_at = "superseded", db.now()
+        rows = list(s.scalars(select(m.CodeAnalysis).where(
+            m.CodeAnalysis.version == VERSION, m.CodeAnalysis.model == analysis_model(),
+            m.CodeAnalysis.state.in_(("pending", "retry", "running")),
+            m.CodeAnalysis.attempts < 3).order_by(m.CodeAnalysis.id).limit(100)))
+        scopes = {}
+        for row in rows:
+            scope = (row.user_id, row.course)
+            if scope not in scopes:
+                scopes[scope] = catalog.visible_problems(s, *scope)
+            if (row.server_id, row.problem_id) not in scopes[scope]:
+                row.state, row.updated_at = "disabled", db.now()
+                continue
+            sub = s.get(m.Submission, (row.server_id, row.submission_id))
+            if sub is None:
+                row.state, row.updated_at = "unavailable", db.now()
+                continue
+            data = context(s, sub, with_history=False)
+            if not data["code"].strip():
+                row.state, row.updated_at = "unavailable", db.now()
+                continue
+            if input_fingerprint(sub, data) != row.fingerprint:
+                row.state, row.updated_at = "superseded", db.now()
+                enqueue(s, sub, row.course)
+                continue
+            row.attempts += 1
+            try:
+                row.result = copy.deepcopy(code_metrics.analyze(data["code"], data["language"], data["result"]))
+                row.state, row.error, row.retry_at = "ready", "", None
+            except Exception as exc:
+                row.state = "failed" if row.attempts >= 3 else "retry"
+                row.error = "本地分析异常：" + type(exc).__name__
+                log.exception("本地代码结构分析失败")
+            row.updated_at = db.now()
         return len(rows)

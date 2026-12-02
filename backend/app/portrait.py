@@ -83,7 +83,42 @@ def _metric(row, name):
         return None
     item = (row.result or {}).get("metrics", {}).get(name, {})
     value = item.get("level")
-    return value / 3 if value is not None and item.get("confidence", 0) >= .5 else None
+    return item.get("score", value / 3) if value is not None and item.get("confidence", 0) >= .5 else None
+
+
+def resource_performance(snap, latest):
+    """保留本人代表稿的实际评测资源；不将同学排名换算为能力。"""
+    if not latest:
+        return []
+    judge, run = m.Judge, m.JudgeRun
+    submission_keys = {(draft.server_id, draft.submission_id): key for key, (draft, _) in latest.items()}
+    judges = snap.s.execute(select(judge.server_id, judge.judge_id, judge.submission_id).where(
+        tuple_(judge.server_id, judge.submission_id).in_(list(submission_keys)),
+        judge.is_latest.is_(True))).all()
+    by_judge = {(sid, ident): submission_keys[sid, submission] for sid, ident, submission in judges}
+    details = defaultdict(lambda: ([], []))
+    if by_judge:
+        rows = snap.s.execute(select(run.server_id, run.judge_id, run.run_time_ms, run.memory_kb).where(
+            tuple_(run.server_id, run.judge_id).in_(list(by_judge)), run.passed.is_(True)))
+        for sid, ident, elapsed, memory in rows:
+            for values, value in zip(details[by_judge[sid, ident]], (elapsed, memory)):
+                if value is not None and value >= 0:
+                    values.append(value)
+    records = []
+    for key, (draft, analysis) in latest.items():
+        times, memories = details[key]
+        values = []
+        if times:
+            values.append(f"{len(times)} 个通过测试点的平均耗时 {sum(times) / len(times):.2f} ms，最大 {max(times)} ms")
+        if memories:
+            values.append(f"最大内存 {max(memories)} KB")
+        draft, analysis = latest[key]
+        records.append({"title": snap.info[key].title, "source": "OJ 实际评测",
+            "time": draft.submit_time.isoformat(), "problem": snap.problem_view(key),
+            "text": "，".join(values), "lines": [], "mark": [],
+            "timeComplexity": analysis.result.get("time") if analysis and analysis.result else None,
+            "spaceComplexity": analysis.result.get("space") if analysis and analysis.result else None})
+    return records
 
 
 def build(snap, knowledge: list[dict]) -> dict:
@@ -119,6 +154,7 @@ def build(snap, knowledge: list[dict]) -> dict:
                  "problem": snap.problem_view(key), "text": f"已提交 {len(submissions)} 次，"
                     + ("这次通过了评测。" if sub.judgement == "AC" else "这次还未通过评测。")}
         if row and metric and metric in (row.result or {}).get("metrics", {}):
+            entry["source"] = "本地代码检查" if row.model == codequality.analysis_model() else "历史代码评估"
             result = row.result["metrics"].get(metric, {})
             entry.update(text=result.get("reason", ""), lines=(source_text(s, sub.server_id, sub.submission_id) or "").splitlines(),
                          mark=result.get("lines", []), level=result.get("level"), next=result.get("next", ""),
@@ -161,43 +197,56 @@ def build(snap, knowledge: list[dict]) -> dict:
     def ratio(n, d):
         return n / d if d else None
 
-    product_understanding = mean(_metric(row, "understand") for sub, row in latest.values())
     review_records = [{"title": "复习中的首次判断", "source": "复习提升", "time": a.created_at.isoformat(),
                        "text": "首次判断为“" + ("有错误" if a.judged_has_bug else "满足要求") + "”，"
                                + ("判断正确。" if a.judge_correct else "这次判断有误。")}
                       for a, item in pairs if a.judged_has_bug is not None and a.judge_correct is not None]
+    ability_latest = latest
+    if codequality.ENGINE == "static":
+        archived = {(r.server_id, r.submission_id): r for r in s.scalars(select(m.CodeAnalysis).where(
+            m.CodeAnalysis.user_id == uid, m.CodeAnalysis.course == course,
+            m.CodeAnalysis.state == "ready", m.CodeAnalysis.model != codequality.analysis_model())
+            .order_by(m.CodeAnalysis.id))}
+        ability_latest = {key: (draft, archived.get((draft.server_id, draft.submission_id), result))
+                          for key, (draft, result) in latest.items()}
+    product_understanding = mean(_metric(row, "understand") for sub, row in ability_latest.values())
     abilities = [
         {"id": "understand", "name": "程序理解", "value": mean(a.level / 3 for a in understanding) if understanding else
                    product_understanding if product_understanding is not None else mean(judges),
-         "count": len(understanding) if understanding else sum(_metric(row, "understand") is not None for sub, row in latest.values()) or len(judges),
+         "count": len(understanding) if understanding else sum(_metric(row, "understand") is not None for sub, row in ability_latest.values()) or len(judges),
          "facts": [{"label": "复习首次判断正确", "n": sum(judges), "d": len(judges)}] if judges else [],
          "records": [{"title": "代码理解" if a.basis == "code" else "对话理解", "source": "OJ 改错评估" if a.basis == "code" else "对话",
                       "text": "；".join(a.evidence or []), "time": a.created_at.isoformat()} for a in understanding] if understanding else
-                    ([evidence(key, sub, row, "understand") for key, (sub, row) in latest.items() if _metric(row, "understand") is not None]
+                    ([evidence(key, sub, row, "understand") for key, (sub, row) in ability_latest.items() if _metric(row, "understand") is not None]
                      or review_records)},
-        {"id": "design", "name": "方案设计", "value": mean(_metric(row, "design") for sub, row in latest.values()),
-         "count": sum(_metric(row, "design") is not None for sub, row in latest.values()), "facts": [],
-         "records": [evidence(key, sub, row, "design") for key, (sub, row) in latest.items() if _metric(row, "design") is not None]},
+        {"id": "design", "name": "方案设计", "value": mean(_metric(row, "design") for sub, row in ability_latest.values()),
+         "count": sum(_metric(row, "design") is not None for sub, row in ability_latest.values()), "facts": [],
+         "records": [evidence(key, sub, row, "design") for key, (sub, row) in ability_latest.items() if _metric(row, "design") is not None]},
         {"id": "implement", "name": "编码实现", "value": ratio(sum(snap.passed(key) for key, _ in tried), len(tried)),
          "count": len(tried), "facts": [{"label": "做过的题中已通过", "n": sum(snap.passed(key) for key, _ in tried), "d": len(tried)},
                                         {"label": "首次提交通过", "n": sum(snap.first_try(key) for key, _ in tried), "d": len(tried)}],
          "records": [evidence(key, sub, row) for key, (sub, row) in latest.items()]},
-        {"id": "test", "name": "测试验证", "value": mean(_metric(row, "test") for sub, row in latest.values())
-                   if any(_metric(row, "test") is not None for sub, row in latest.values()) else mean(judges),
-         "count": sum(_metric(row, "test") is not None for sub, row in latest.values()) or len(judges),
+        {"id": "test", "name": "测试验证", "value": mean(_metric(row, "test") for sub, row in ability_latest.values())
+                   if any(_metric(row, "test") is not None for sub, row in ability_latest.values()) else mean(judges),
+         "count": sum(_metric(row, "test") is not None for sub, row in ability_latest.values()) or len(judges),
          "facts": [{"label": "复习首次判断正确", "n": sum(judges), "d": len(judges)}] if judges else [],
-         "records": [evidence(key, sub, row, "test") for key, (sub, row) in latest.items() if _metric(row, "test") is not None]+review_records},
+         "records": [evidence(key, sub, row, "test") for key, (sub, row) in ability_latest.items() if _metric(row, "test") is not None]+review_records},
         {"id": "debug", "name": "调试修复", "value": ratio(sum(snap.passed(key) for key, _ in failed), len(failed)),
          "count": len(failed), "facts": [{"label": "出错后后来改对", "n": sum(snap.passed(key) for key, _ in failed), "d": len(failed)},
             {"label": "复习独立首稿通过", "n": sum(r.n for r in edits), "d": sum(r.d for r in edits)}],
          "records": [evidence(key, *latest[key]) for key, _ in failed if key in latest]},
-        {"id": "efficiency", "name": "效率分析", "value": mean(_metric(row, "efficiency") for sub, row in latest.values()),
-         "count": sum(_metric(row, "efficiency") is not None for sub, row in latest.values()), "facts": [],
-         "records": [evidence(key, sub, row, "efficiency") for key, (sub, row) in latest.items() if _metric(row, "efficiency") is not None]},
+        {"id": "efficiency", "name": "效率分析", "value": mean(_metric(row, "efficiency") for sub, row in ability_latest.values()),
+         "count": sum(_metric(row, "efficiency") is not None for sub, row in ability_latest.values()), "facts": [],
+         "records": [evidence(key, sub, row, "efficiency") for key, (sub, row) in ability_latest.items() if _metric(row, "efficiency") is not None]},
     ]
+    if codequality.ENGINE == "static":
+        runtime_records = resource_performance(snap, latest)
+        abilities[-1].update(value=None, count=len(runtime_records), records=runtime_records)
     for ability in abilities:
         value = ability["value"]
         ability["state"] = "暂无记录" if value is None else "表现较稳" if value >= .75 else "继续巩固" if value >= .5 else "优先练习"
+    if codequality.ENGINE == "static" and abilities[-1]["records"]:
+        abilities[-1]["state"] = "查看耗时与内存"
     analysis = {"total": len(rows_by_id), "ready": sum(row.state == "ready" for row in rows_by_id.values()),
                 "pending": len(pending), "failed": sum(row.state == "failed" for row in rows_by_id.values())}
     for dimension in style:

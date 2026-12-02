@@ -60,6 +60,8 @@ def available() -> bool:
 
 def _http_backend(messages, json_mode: bool, max_tokens: int | None, temperature: float, *, model: str | None = None,
                   non_thinking: bool = False, schema: dict | None = None):
+    from . import provider_quota
+    provider_quota.ensure_available()
     payload = {"model": model or config.DEEPSEEK_MODEL, "messages": messages, "temperature": temperature,
                "stream": False}
     if max_tokens is not None:
@@ -78,6 +80,8 @@ def _http_backend(messages, json_mode: bool, max_tokens: int | None, temperature
     resp = httpx.post(
         f"{base_url}/chat/completions", json=payload, timeout=60,
         headers={"Authorization": f"Bearer {config.DEEPSEEK_API_KEY}"})
+    if resp.status_code == 402:
+        provider_quota.mark_exhausted()
     if resp.status_code != 200:
         # 只保存结构化的错误类型/参数名，不保存可能复述提示词、源码或凭证的原始报错正文。
         try:
@@ -167,7 +171,10 @@ def call_text(prompt_id: str, system: str, user: str, *, max_tokens: int | None 
             raise LLMUnavailable("模型没有返回正文")
     except Exception as exc:
         error = exc if isinstance(exc, LLMUnavailable) else LLMUnavailable(type(exc).__name__)
-        _record(prompt_id, False, 1, started, tin, tout, str(error), model=model)
+        if not getattr(error, "suppressed", False):
+            _record(prompt_id, False, 1, started, tin, tout, str(error), model=model)
+        else:
+            last_attempts.set(0)
         raise error from None
     _record(prompt_id, True, 1, started, tin, tout, model=model)
     last_model.set(model)
@@ -323,6 +330,9 @@ def _json_request(prompt_id, system, user, validate, retries, max_tokens, model,
             last, invalid = f"{prefix}：{exc}", True
             messages = messages[:2] + [{"role": "user", "content": f"上一次的输出不合格（{exc}）。请严格按要求重新输出。"}]
         except LLMUnavailable as exc:
+            if getattr(exc, "suppressed", False):
+                last_attempts.set(attempt - 1)
+                raise
             if exc.status is None or exc.status < 500 or attempt > retries or isinstance(user, list):
                 _record(prompt_id, False, attempt, started, tin, tout, str(exc), model=model)
                 raise
