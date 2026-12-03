@@ -101,10 +101,9 @@ def build(snap, latest, evidence, pairs):
         strategy_error = any(c in DESIGN or c in {"AL04", "AL05", "AL06"} or c.startswith("DA") for c in errors)
         add("understand", key, sub, row, min(conceptual, .25) if understanding_error else conceptual,
             outcome + (f"；已有代码诊断为{described}。" if described else "。")
-            + "结合源码对应的输入、处理和输出评价任务完成情况。", mark)
+            + ("本题要求：" + snap.info[key].brief if getattr(snap.info[key], "brief", "") else ""), mark)
         add("design", key, sub, row, min(conceptual, .25) if strategy_error else conceptual,
-            outcome + (f"；核心处理相关诊断为{described}。" if strategy_error else "；目前没有已确认的核心策略错误。")
-            + "通过仅支持本题解法有效，不能说明已经掌握所有解法。", mark)
+            outcome + (f"；核心处理相关诊断为{described}。" if strategy_error else "；目前没有已确认的核心策略错误。"), mark)
         add("implement", key, sub, row, (tests(first) + rate) / 2,
             f"本题有效提交 {len(values)} 次，首次" + ("通过" if first.judgement == "AC" else "未通过")
             + ("，目前已通过。" if sub.judgement == "AC" else "，目前尚未通过。"))
