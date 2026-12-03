@@ -59,3 +59,10 @@
 .recommendation-list h3{font-size:16px;margin-top:4px}.recommendation-list p{font-size:13px;line-height:1.7}
 .recommendation-list .btn{margin-top:auto}
 @media(max-width:767px){.recommendation-list{grid-template-columns:minmax(0,1fr)}.recommendation-list>li+li{border-top:1px solid var(--line);padding-top:18px}}
+
+.bar.hw-completion{display:flex;overflow:hidden}
+.bar.hw-completion>span{position:static;inset:auto;border-radius:0;flex-shrink:0}
+.bar.hw-completion>.hw-completed{background:var(--pass)}
+.bar.hw-completion>.hw-ongoing{background:var(--info)}
+.bar.hw-completion>.hw-unstarted{background:var(--portrait-none)}
+.hw-completed-icon{color:var(--pass)}.hw-ongoing-icon{color:var(--info)}.hw-unstarted-icon{color:var(--portrait-none)}
