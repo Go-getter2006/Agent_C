@@ -64,3 +64,5 @@
 .review-topic-head{flex-direction:row;align-items:flex-start;justify-content:space-between;gap:var(--sp-8)}
 .review-topic-heading{display:flex;flex-direction:column;gap:var(--sp-10);min-width:0}
 .review-plan-button{flex-shrink:0;white-space:nowrap}
+
+.portrait-footer-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.portrait-footer-actions>button{display:inline-flex;align-items:center;gap:4px;border:0;padding:0;background:transparent;color:var(--ink-2);font:inherit;cursor:pointer}.portrait-footer-actions>button:hover{color:var(--brand)}.portrait-footer-actions>button:focus-visible{outline:2px solid var(--brand);outline-offset:4px}
