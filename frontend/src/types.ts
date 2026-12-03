@@ -214,7 +214,7 @@ export type NextItem =
   | { kind: "problem"; problem: ProblemRef; reason: string }
   | { kind: "review"; reviewId: number; title: string; reason: string };
 
-export interface PracticeRecommendation { problem: ProblemRef; reason: string }
+export interface PracticeRecommendation { receipt?: string; problem: ProblemRef; reason: string }
 
 export interface ProgressData {
   recommendations?: PracticeRecommendation[];

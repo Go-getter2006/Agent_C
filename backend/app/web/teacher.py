@@ -1815,3 +1815,20 @@ def log_revoke(req_id: int, user: m.User = Depends(admin), s: Session = Depends(
         raise HTTPException(status_code=404, detail="没有这个申请。")
     req.status = "revoked"
     return logs.view(req)
+
+
+from .student import ObservationBody as student_api_observation_body
+
+@router.post("/classes/{key}/recommendation-observation")
+def observe_recommendation(key: str, body: student_api_observation_body, user: m.User = Depends(teacher), s: Session = Depends(get_session)):
+    from .. import observations
+    cls = _class(s, user, key)
+    current = {row.user_id for row in class_students(s, cls)}
+    def authorize(data):
+        scope = data["scope"]
+        if data["audience"] != "teacher" or scope["server"] != cls.server_id or not set(scope["members"]).issubset(current):
+            raise HTTPException(403, "无权记录此推荐。")
+    try:
+        return observations.record(s, user, body.receipt, body.kind, authorize)
+    except (ValueError, KeyError):
+        raise HTTPException(400, "推荐记录无效。")

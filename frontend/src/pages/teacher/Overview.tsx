@@ -1,3 +1,4 @@
+import ObservedRecommendation from "../../components/ObservedRecommendation";
 // 班级总览：这周班里怎么样，先关注谁、课上讲什么。
 // 三个数；误区（本周 / 全部，课上要强调的错误点）；要讲的知识点（和误区对齐）；需要留意的学生（一直不做题、
 // 一直卡在某处、其他）、作业完成情况；两张趋势图。全部误区在“误区”页，全部知识点在知识图谱，每个学生在学生明细。
@@ -17,7 +18,7 @@ interface AttentionGroup {
   students: { userId: string; name: string; reasons: string[] }[];
 }
 
-interface RecommendedTask { error:string; skill:string; students:number; cases:number; problemId:number; problem:{key:string;title:string;brief:string}; reason:string }
+interface RecommendedTask { receipt?:string; error:string; skill:string; students:number; cases:number; problemId:number; problem:{key:string;title:string;brief:string}; reason:string }
 interface BankDetail { title:string; brief:string; statement:string; figures:{n:number;url:string;width:number;height:number}[]; pages:string[] }
 
 interface Overview {
@@ -64,7 +65,7 @@ function RecommendedPractice({d,cls}:{d:Overview;cls:ClassInfo}){
  const close=()=>{dialog.current?.close();setSelected(null);trigger.current?.focus();};
  const items=d.recommendations?.[period]??[];
  return <><Card title="针对练习" sub="从题库中选择与班级常见错误相关的题目" action={<select className="field field-sm" aria-label="推荐题目的错误范围" value={period} onChange={e=>setPeriod(e.target.value as Period)}><option value="week">本周</option><option value="all">本学期</option></select>}>
-  {items.length?<ul className="recommendation-list">{items.map(item=><li key={item.problem.key}><strong>{item.error}</strong><p className="note">{item.students} 名学生 · {item.cases} 条作答记录</p><h3>{item.problem.title}</h3><p>{item.reason}</p><button className="btn btn-sm" onClick={()=>{trigger.current=document.activeElement as HTMLElement;setSelected(item.problemId);}}>查看题目<ArrowRight size={14}/></button></li>)}</ul>:<Empty title="当前没有足够依据推荐题目"/>}
+  {items.length?<ul className="recommendation-list">{items.map(item=><li key={item.problem.key}><ObservedRecommendation receipt={item.receipt} endpoint={`/api/teacher/classes/${cls.key}/recommendation-observation`}><strong>{item.error}</strong><p className="note">{item.students} 名学生 · {item.cases} 条作答记录</p><h3>{item.problem.title}</h3><p>{item.reason}</p><button className="btn btn-sm" onClick={()=>{trigger.current=document.activeElement as HTMLElement;setSelected(item.problemId);}}>查看题目<ArrowRight size={14}/></button></ObservedRecommendation></li>)}</ul>:<Empty title="当前没有足够依据推荐题目"/>}
  </Card><dialog ref={dialog} className="portrait-dialog" aria-labelledby="recommended-title" onCancel={e=>{e.preventDefault();close();}}><header><div><span>题库练习</span><h2 id="recommended-title">{detail.data?.title||'题目内容'}</h2></div><button className="icon-btn" aria-label="关闭推荐题目" onClick={close}><X size={20}/></button></header><div className="portrait-dialog-body">{detail.loading&&<Loading what="正在读取题目"/>}{detail.error&&<Problem message={detail.error} onRetry={detail.reload}/>} {!detail.loading&&detail.data&&<Statement text={detail.data.statement||detail.data.brief} figures={detail.data.figures} pages={detail.data.pages}/>}</div></dialog></>;
 }
 

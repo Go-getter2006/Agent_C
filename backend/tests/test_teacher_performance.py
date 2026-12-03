@@ -65,6 +65,12 @@ def test_overview_batch_matches_original_without_model_calls(demo, monkeypatch):
         plain.setattr(labeler, "preload_problem_labels", lambda *_: None)
         original, original_queries = read()
     batched, batch_queries = read()
+    # Fernet uses random IVs; compare authenticated snapshot contents, not ciphertext.
+    from app.observations import decode
+    for result in (batched, original):
+        for items in result["recommendations"].values():
+            for item in items:
+                item["receipt"] = decode(item["receipt"])
     assert batched == original
     assert batch_queries < original_queries / 2
     assert batch_queries < 90

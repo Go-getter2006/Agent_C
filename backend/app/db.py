@@ -192,6 +192,7 @@ _REVISION_MARKS: list[tuple[str, str, str | None]] = [
     ("0024", "chat_rounds", "conversation_key"),
     ("0025", "code_analyses", None),
     ("0026", "assignment_fits", None),
+    ("0027", "research_observations", None),
 ]
 
 
