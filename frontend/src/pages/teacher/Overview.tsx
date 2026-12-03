@@ -148,22 +148,28 @@ export default function ClassOverview({ cls }: { cls: ClassInfo }) {
         <Card title="作业完成情况">
           {d.homeworks.length === 0 ? <Empty title="这个班还没有作业" /> : (
             <ul className="hw-list">
-              {d.homeworks.map((h) => (
+              {d.homeworks.map((h) => {
+                const completed=Math.min(d.class.students,Math.max(0,h.allPassed));
+                const started=Math.min(d.class.students,Math.max(completed,h.started));
+                const ongoing=started-completed, unstarted=d.class.students-started;
+                return (
                 <li key={h.contestId}>
                   <div className="hw-top">
                     <strong>{h.title}</strong>
                     <span className="note">{h.problems} 题 · {deadline(h.endTime, h.ended)}</span>
                   </div>
-                  <span className="bar bar-pass" role="img" aria-label={`${d.class.students} 人里 ${h.allPassed} 人全部通过`}>
-                    <span style={{ width: `${(100 * h.allPassed) / total}%` }} />
+                  <span className="bar hw-completion" role="img" aria-label={`已完成 ${completed} 人，正在完成 ${ongoing} 人，未开始 ${unstarted} 人`}>
+                    <span className="hw-completed" style={{width:`${100*completed/total}%`}} />
+                    <span className="hw-ongoing" style={{width:`${100*ongoing/total}%`}} />
+                    <span className="hw-unstarted" style={{width:`${100*unstarted/total}%`}} />
                   </span>
                   <span className="hw-facts-row note">
-                    <span><CircleCheck size={13} aria-hidden="true" />全部通过 {h.allPassed} 人</span>
-                    <span><Activity size={13} aria-hidden="true" />开始做 {h.started} 人</span>
-                    <span><Hourglass size={13} aria-hidden="true" />还没动 {Math.max(0, d.class.students - h.started)} 人</span>
+                    <span><CircleCheck className="hw-completed-icon" size={13} aria-hidden="true" />已完成 {completed} 人</span>
+                    <span><Activity className="hw-ongoing-icon" size={13} aria-hidden="true" />正在完成 {ongoing} 人</span>
+                    <span><Hourglass className="hw-unstarted-icon" size={13} aria-hidden="true" />未开始 {unstarted} 人</span>
                   </span>
                 </li>
-              ))}
+              );})}
             </ul>
           )}
         </Card>
