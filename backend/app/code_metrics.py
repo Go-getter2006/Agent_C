@@ -7,7 +7,7 @@ from tree_sitter import Language, Parser
 import tree_sitter_c
 import tree_sitter_cpp
 
-VERSION = "static-code-1"
+VERSION = "static-code-2"
 LANGUAGES = {"C": Language(tree_sitter_c.language()), "C++": Language(tree_sitter_cpp.language())}
 BRANCHES = {"if_statement", "for_statement", "while_statement", "do_statement", "switch_statement"}
 
@@ -197,11 +197,31 @@ def analyze(code, language="C", result="UNKNOWN"):
     bad = [n.start_point.row + 1 for n in functions if sum(c.type.endswith("_statement") and c.type != "compound_statement" for c in walk(n)) > 50]
     empty["functions"] = proportion([n.start_point.row + 1 for n in functions], bad,
         f"有 {len(functions)} 个函数，{len(bad)} 个包含超过 50 条执行语句；短程序采用 main 函数可以接受。", "检查较长函数是否可以按处理步骤拆出有名称的子过程。")
-    fragments = [(n.start_point.row + 1, re.sub(r"\s+", "", text(n))) for n in statements if len(n.named_children) and len(list(walk(n))) >= 8]
-    repeats = Counter(fragment for _, fragment in fragments)
-    bad = [line for line, fragment in fragments if repeats[fragment] > 1]
-    empty["redundancy"] = proportion([line for line, _ in fragments], bad,
-        f"检查 {len(fragments)} 个非平凡语句片段，{len(set(bad))} 行有完全相同的重复片段。", "核对相同片段能否合并为循环或函数，保留有意的重复操作。")
+    # Identical fragments in separate branches can be necessary. Only consecutive
+    # pure scalar assignments to the same target are a reproducible redundancy.
+    checked, bad = [], []
+    if not any(n.type == "type_qualifier" and text(n) == "volatile" for n in nodes):
+        for block in (n for n in nodes if n.type == "compound_statement"):
+            previous = None
+            for statement in block.named_children:
+                if statement.type == "comment":
+                    continue
+                assignment = next((n for n in statement.named_children if n.type == "assignment_expression"), None)
+                target = assignment.child_by_field_name("left") if assignment else None
+                pure = assignment is not None and target.type == "identifier" and assignment.child_by_field_name("operator").type == "="
+                pure = pure and not any(n.type in {"call_expression", "update_expression", "pointer_expression", "subscript_expression"}
+                                       for n in walk(assignment.child_by_field_name("right")))
+                pure = pure and not any(n.type == "identifier" and text(n) == text(target)
+                                       for n in walk(assignment.child_by_field_name("right")))
+                fragment = re.sub(r"\s+", "", text(assignment)) if pure else None
+                if fragment:
+                    checked.append(statement.start_point.row + 1)
+                    if fragment == previous:
+                        bad.append(statement.start_point.row + 1)
+                previous = fragment
+    empty["redundancy"] = proportion(checked, bad,
+        f"检查 {len(checked)} 个无调用的标量赋值，发现 {len(bad)} 处相邻重复赋值；不同分支的必要重复不扣分。",
+        "相邻两次相同赋值可保留一次，检查是否遗漏了本应不同的处理。")
     time, space = complexity(nodes, root)
     return {"metrics": empty, "time": time, "space": space, "method": VERSION,
             "parseStatus": "parsed", "facts": {"functions": len(functions), "controls": len(controls), "statements": len(statements)}}

@@ -15,7 +15,7 @@ from . import codequality, db, diagnosis, models as m
 from .taxonomy import KNOWLEDGE_POINTS, course_of, error_name, kp_of_skill
 from .xdoj.assemble import source_text
 
-VERSION = "portrait-2"
+VERSION = "portrait-3"
 DOMAINS_C = [("语言基础", ("C02", "C03")), ("输入输出", ("C01",)), ("分支判断", ("C04",)),
              ("循环迭代", ("C05",)), ("数组字符串", ("C06", "C07", "C08")), ("函数递归", ("C09",)),
              ("指针结构", ("C10", "C11")), ("算法应用", ("C12",))]
@@ -112,12 +112,11 @@ def resource_performance(snap, latest):
             values.append(f"{len(times)} 个通过测试点的平均耗时 {sum(times) / len(times):.2f} ms，最大 {max(times)} ms")
         if memories:
             values.append(f"最大内存 {max(memories)} KB")
-        draft, analysis = latest[key]
-        records.append({"title": snap.info[key].title, "source": "OJ 实际评测",
+        result = analysis.result if analysis and analysis.state == "ready" and analysis.result else {}
+        records.append({"title": snap.info[key].title, "source": "OJ 实际评测" if values else "代码复杂度分析",
             "time": draft.submit_time.isoformat(), "problem": snap.problem_view(key),
-            "text": "，".join(values), "lines": [], "mark": [],
-            "timeComplexity": analysis.result.get("time") if analysis and analysis.result else None,
-            "spaceComplexity": analysis.result.get("space") if analysis and analysis.result else None})
+            "text": "，".join(values) if values else "这份提交暂未取得可用的评测耗时与内存记录。",
+            "timeComplexity": result.get("time"), "spaceComplexity": result.get("space")})
     return records
 
 
@@ -182,71 +181,21 @@ def build(snap, knowledge: list[dict]) -> dict:
 
     pairs = diagnosis._attempts(s, [uid], course)
     pairs = [(a, item) for a, item in pairs if a.state == "done" and a.finished_at and a.finished_at <= snap.now]
-    dims = diagnosis.count(pairs)
-    judges = [bool(a.judge_correct) for a, _ in pairs if a.judged_has_bug is not None and a.judge_correct is not None]
-    edits = [value.edit for value in dims.values()]
     assessments = list(s.scalars(select(m.AgentAssessment).where(m.AgentAssessment.user_id == uid,
         m.AgentAssessment.course == course, m.AgentAssessment.level.is_not(None), m.AgentAssessment.confidence >= .5)))
     assessments = [a for a in assessments if (a.server_id is None or (a.server_id, a.problem_id) in snap.info)
                    and a.created_at <= snap.now]
-    code_assessments = [a for a in assessments if a.basis == "code"]
-    understanding = code_assessments or assessments
-    tried = [(key, subs) for key, subs in snap.subs.items() if subs]
-    failed = [(key, subs) for key, subs in tried if any(x.judgement != "AC" for x in subs)]
-
-    def ratio(n, d):
-        return n / d if d else None
-
-    review_records = [{"title": "复习中的首次判断", "source": "复习提升", "time": a.created_at.isoformat(),
-                       "text": "首次判断为“" + ("有错误" if a.judged_has_bug else "满足要求") + "”，"
-                               + ("判断正确。" if a.judge_correct else "这次判断有误。")}
-                      for a, item in pairs if a.judged_has_bug is not None and a.judge_correct is not None]
-    ability_latest = latest
-    if codequality.ENGINE == "static":
-        archived = {(r.server_id, r.submission_id): r for r in s.scalars(select(m.CodeAnalysis).where(
-            m.CodeAnalysis.user_id == uid, m.CodeAnalysis.course == course,
-            m.CodeAnalysis.state == "ready", m.CodeAnalysis.model != codequality.analysis_model())
-            .order_by(m.CodeAnalysis.id))}
-        ability_latest = {key: (draft, archived.get((draft.server_id, draft.submission_id), result))
-                          for key, (draft, result) in latest.items()}
-    product_understanding = mean(_metric(row, "understand") for sub, row in ability_latest.values())
-    abilities = [
-        {"id": "understand", "name": "程序理解", "value": mean(a.level / 3 for a in understanding) if understanding else
-                   product_understanding if product_understanding is not None else mean(judges),
-         "count": len(understanding) if understanding else sum(_metric(row, "understand") is not None for sub, row in ability_latest.values()) or len(judges),
-         "facts": [{"label": "复习首次判断正确", "n": sum(judges), "d": len(judges)}] if judges else [],
-         "records": [{"title": "代码理解" if a.basis == "code" else "对话理解", "source": "OJ 改错评估" if a.basis == "code" else "对话",
-                      "text": "；".join(a.evidence or []), "time": a.created_at.isoformat()} for a in understanding] if understanding else
-                    ([evidence(key, sub, row, "understand") for key, (sub, row) in ability_latest.items() if _metric(row, "understand") is not None]
-                     or review_records)},
-        {"id": "design", "name": "方案设计", "value": mean(_metric(row, "design") for sub, row in ability_latest.values()),
-         "count": sum(_metric(row, "design") is not None for sub, row in ability_latest.values()), "facts": [],
-         "records": [evidence(key, sub, row, "design") for key, (sub, row) in ability_latest.items() if _metric(row, "design") is not None]},
-        {"id": "implement", "name": "编码实现", "value": ratio(sum(snap.passed(key) for key, _ in tried), len(tried)),
-         "count": len(tried), "facts": [{"label": "做过的题中已通过", "n": sum(snap.passed(key) for key, _ in tried), "d": len(tried)},
-                                        {"label": "首次提交通过", "n": sum(snap.first_try(key) for key, _ in tried), "d": len(tried)}],
-         "records": [evidence(key, sub, row) for key, (sub, row) in latest.items()]},
-        {"id": "test", "name": "测试验证", "value": mean(_metric(row, "test") for sub, row in ability_latest.values())
-                   if any(_metric(row, "test") is not None for sub, row in ability_latest.values()) else mean(judges),
-         "count": sum(_metric(row, "test") is not None for sub, row in ability_latest.values()) or len(judges),
-         "facts": [{"label": "复习首次判断正确", "n": sum(judges), "d": len(judges)}] if judges else [],
-         "records": [evidence(key, sub, row, "test") for key, (sub, row) in ability_latest.items() if _metric(row, "test") is not None]+review_records},
-        {"id": "debug", "name": "调试修复", "value": ratio(sum(snap.passed(key) for key, _ in failed), len(failed)),
-         "count": len(failed), "facts": [{"label": "出错后后来改对", "n": sum(snap.passed(key) for key, _ in failed), "d": len(failed)},
-            {"label": "复习独立首稿通过", "n": sum(r.n for r in edits), "d": sum(r.d for r in edits)}],
-         "records": [evidence(key, *latest[key]) for key, _ in failed if key in latest]},
-        {"id": "efficiency", "name": "效率分析", "value": mean(_metric(row, "efficiency") for sub, row in ability_latest.values()),
-         "count": sum(_metric(row, "efficiency") is not None for sub, row in ability_latest.values()), "facts": [],
-         "records": [evidence(key, sub, row, "efficiency") for key, (sub, row) in ability_latest.items() if _metric(row, "efficiency") is not None]},
-    ]
-    if codequality.ENGINE == "static":
-        runtime_records = resource_performance(snap, latest)
-        abilities[-1].update(value=None, count=len(runtime_records), records=runtime_records)
-    for ability in abilities:
-        value = ability["value"]
-        ability["state"] = "暂无记录" if value is None else "表现较稳" if value >= .75 else "继续巩固" if value >= .5 else "优先练习"
-    if codequality.ENGINE == "static" and abilities[-1]["records"]:
-        abilities[-1]["state"] = "查看耗时与内存"
+    from .portrait_abilities import build as ability_scores, conservative_score
+    abilities = ability_scores(snap, latest, evidence, pairs)
+    runtime_records = resource_performance(snap, latest)
+    # Runtime conformity is a separate observed outcome, never a claim of optimal
+    # asymptotic complexity. Failed answers without a resource verdict stay unscored.
+    resource_values = [1. if sub.judgement == "AC" else 0. for sub, row in latest.values()
+                       if sub.judgement in ("AC", "TLE", "MLE")]
+    efficiency = {"id": "efficiency", "name": "运行效率", "value": conservative_score(resource_values),
+                  "count": len(resource_values), "records": runtime_records,
+                  "state": "运行达标情况"
+                  if resource_values else "查看资源与复杂度" if runtime_records else "尚未练习"}
     analysis = {"total": len(rows_by_id), "ready": sum(row.state == "ready" for row in rows_by_id.values()),
                 "pending": len(pending), "failed": sum(row.state == "failed" for row in rows_by_id.values())}
     for dimension in style:
@@ -256,7 +205,7 @@ def build(snap, knowledge: list[dict]) -> dict:
             "analysis": analysis,
             "style": {"dimensions": style, "weeks": weekly, "currentWeek": current_start,
                       "shownWeek": shown["start"] if shown else None, "isCurrent": current is not None,
-                      "count": shown["count"] if shown else 0, "pending": len(pending)},
+                      "count": shown["count"] if shown else 0, "pending": len(pending), "efficiency": efficiency},
             "misconceptions": misconception_matrix(snap, pairs, assessments), "updatedAt": snap.now.isoformat()}
 
 

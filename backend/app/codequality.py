@@ -30,8 +30,8 @@ def analysis_model():
     return code_metrics.VERSION if ENGINE == "static" else config.DEEPSEEK_MODEL
 CONTEXT_VERSION = "incremental-code-1"
 SETTLE = dt.timedelta(minutes=10)  # 未通过稿先等连续修改稳定；通过稿无需等待。
-STYLE = {"layout": "排版规范", "naming": "命名清晰", "constants": "常量表达", "control": "控制结构",
-         "functions": "函数组织", "redundancy": "重复冗余"}
+STYLE = {"layout": "排版规范", "naming": "命名清晰", "constants": "表达清楚", "control": "结构清晰",
+         "functions": "函数组织", "redundancy": "代码简洁"}
 DIMENSIONS = {**STYLE, "design": "方案设计", "efficiency": "效率分析", "understand": "程序理解", "test": "测试验证"}
 log = logging.getLogger(__name__)
 
