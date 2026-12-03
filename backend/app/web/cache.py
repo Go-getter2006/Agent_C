@@ -157,6 +157,8 @@ def cached(s: Session, key: tuple, build: Callable[[], Any], ttl: int = TTL,
 def _progress_version(s: Session, uid: str, course: str) -> tuple:
     """只检查本学生的事件与共用的课程资料。计数能发现删除的旧记录，最近更新时间能发现补录。"""
     parts = []
+    parts.append(select(m.SyncState.updated_at).where(m.SyncState.server_id == 0,
+        m.SyncState.key == "practice_predictor:" + course).scalar_subquery())
     def track(table, column, *conditions):
         for aggregate in (func.count(), func.max(column)):
             parts.append(select(aggregate).select_from(table).where(*conditions).scalar_subquery())

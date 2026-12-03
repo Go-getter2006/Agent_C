@@ -43,3 +43,19 @@
 @media (min-width: 1280px) and (max-width: 1439px) {
   :root { --list-w: 240px; }
 }
+
+/* Both panels share a bounded row; each list consumes its remaining height. */
+@media(min-width:1024px){
+ .overview-workload{align-items:stretch;height:520px}
+ .overview-workload>.card{display:flex;flex-direction:column;min-height:0;height:100%}
+ .overview-workload>.card>.card-head{flex-shrink:0}
+ .overview-workload>.card>.card-body{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}
+ .overview-workload .attention-panel{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}
+ .overview-workload .attn-rule,.overview-workload .tabs{flex-shrink:0}
+ .overview-desktop .overview-workload .attn-list,.overview-desktop .overview-workload .hw-list{flex:1;min-height:0;max-height:none;overflow-y:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
+}
+.recommendation-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-24);list-style:none;margin:0;padding:0}
+.recommendation-list>li{display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0}
+.recommendation-list h3{font-size:16px;margin-top:4px}.recommendation-list p{font-size:13px;line-height:1.7}
+.recommendation-list .btn{margin-top:auto}
+@media(max-width:767px){.recommendation-list{grid-template-columns:minmax(0,1fr)}.recommendation-list>li+li{border-top:1px solid var(--line);padding-top:18px}}
