@@ -32,7 +32,7 @@ from ..xdoj import api as sync_api
 from ..xdoj import store
 from ..xdoj.client import SessionError, XdojClient, XdojError, limiter_for
 from .auth import record_failure, set_login_cookie, throttle
-from .. import misconceptions, modelcomparison, research, assignment
+from .. import misconceptions, modelcomparison, research, assignment, recommendations, pdftext
 from ..assignment import assignment_mastery
 from . import cache
 from .deps import admin, get_session, teacher
@@ -462,7 +462,55 @@ def overview(key: str, user: m.User = Depends(teacher), s: Session = Depends(get
             "kpis": kpis, "trend": trend, "attention": attention["flat"], "attentionGroups": attention["groups"],
             "misconceptions": {p: _top(misconceptions.collect(s, cls.server_id, names, data.course, p, now))
                                for p in misconceptions.PERIODS},
-            "focus": _focus(data, stats, kp_errors), "errors": errors, "homeworks": homeworks}
+            "focus": _focus(data, stats, kp_errors), "errors": errors, "homeworks": homeworks,
+            "recommendations": {p: recommendations.teacher(s, cls.server_id, data.ids, data.course,
+                                  data.problems, p, now) for p in misconceptions.PERIODS}}
+
+
+def _bank_problem(s, user, key, problem_id):
+    cls = _class(s, user, key)
+    problem = s.get(m.Problem, (cls.server_id, problem_id))
+    if problem is None:
+        raise HTTPException(status_code=404, detail="没有找到这道题。")
+    return cls, problem
+
+
+@router.get("/classes/{key}/recommended-problems/{problem_id}")
+def recommended_problem(key: str, problem_id: int, user: m.User = Depends(teacher),
+                        s: Session = Depends(get_session)) -> dict:
+    cls, problem = _bank_problem(s, user, key, problem_id)
+    doc = s.get(m.ProblemText, (cls.server_id, problem_id))
+    label = current_problem_label(s, cls.server_id, problem_id)
+    statement = pdftext.usable_text(doc)
+    figures = s.execute(select(m.ProblemFigure.seq, m.ProblemFigure.width, m.ProblemFigure.height).where(
+        m.ProblemFigure.server_id == cls.server_id, m.ProblemFigure.problem_id == problem_id)
+        .order_by(m.ProblemFigure.seq)).all()
+    root = f"/api/teacher/classes/{key}/recommended-problems/{problem_id}"
+    count = pdftext.sidebar_page_count(doc, statement, {n for n, _, _ in figures})
+    return {"title": problem.title, "brief": label.brief if label else "", "statement": statement,
+            "figures": [{"n": n, "width": w, "height": h, "url": f"{root}/figures/{n}"}
+                        for n, w, h in figures] if statement else [],
+            "pages": [f"{root}/pages/{n}" for n in range(1, count + 1)]}
+
+
+@router.get("/classes/{key}/recommended-problems/{problem_id}/figures/{number}")
+def recommended_figure(key: str, problem_id: int, number: int, user: m.User = Depends(teacher),
+                        s: Session = Depends(get_session)) -> Response:
+    cls, problem = _bank_problem(s, user, key, problem_id)
+    fig = s.get(m.ProblemFigure, (cls.server_id, problem_id, number))
+    if not fig:
+        raise HTTPException(status_code=404)
+    return Response(fig.png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/classes/{key}/recommended-problems/{problem_id}/pages/{number}")
+def recommended_page(key: str, problem_id: int, number: int, user: m.User = Depends(teacher),
+                       s: Session = Depends(get_session)) -> Response:
+    cls, problem = _bank_problem(s, user, key, problem_id)
+    png = pdftext.page_png(s.get(m.ProblemText, (cls.server_id, problem_id)), number)
+    if png is None:
+        raise HTTPException(status_code=404)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 SUBMISSION_PAGE = 50

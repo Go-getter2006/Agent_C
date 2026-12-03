@@ -204,7 +204,7 @@ def error_block(snap: Snapshot, days: int = 30, top: int | None = None) -> list[
                      "last": snap.problem_view(last[1]), "lastTime": last[0].isoformat(), "status": status,
                      "problemCount": len({o[1] for o in recent}), "knowledge": KNOWLEDGE_POINTS.get(kp, ""),
                      "domain": category(kp, snap.course) if kp else "其他", "action": action,
-                     "_code": code, "_key": last[1]})
+                     "_code": code, "_key": last[1], "_skill": skill})
     rows.sort(key=lambda r: (r["status"] == "已改正", -r["count"], -dt.datetime.fromisoformat(r["lastTime"]).timestamp()))
     return rows[:top]
 
@@ -321,9 +321,12 @@ def build(s: Session, user_id: str, course: str = "C", visible: set | None = Non
     snap = Snapshot(s, user_id, course=course, visible=visible)
     errors = error_block(snap)
     nxt = next_block(snap, errors)
+    from .recommendations import student as recommend
+    recommended = recommend(snap, errors)
     for row in errors:
         row.pop("_code", None)
         row.pop("_key", None)
+        row.pop("_skill", None)
     activity = activity_block(snap, contests)
     weeks = activity["weeks"]
     rv = review.summary(s, user_id, snap.now, course)
@@ -338,7 +341,7 @@ def build(s: Session, user_id: str, course: str = "C", visible: set | None = Non
             "levels": {lv: levels.count(lv) for lv in (LEVEL_MASTERED, LEVEL_BASIC, LEVEL_WEAK)},
         },
         "knowledge": knowledge, "portrait": portrait.build(snap, knowledge), "errors": errors, "activity": activity, "next": nxt,
-        "foundation": foundation_block(snap)}
+        "foundation": foundation_block(snap), "recommendations": recommended}
 
 
 def problem_knowledge(s: Session, user_id: str, server_id: int, problem_id: int, limit: int = 4) -> list[dict]:

@@ -207,7 +207,7 @@ function FigureImg({ f }: { f: Figure }) {
 }
 
 /** 右栏最上面：题目内容，直接显示全文。文字整理不出来时直接显示题面 PDF 的各页。 */
-function Statement({ text, figures, pages, onDocument }: { text: string; figures: Figure[]; pages: string[]; onDocument?: () => void }) {
+export function Statement({ text, figures, pages, onDocument }: { text: string; figures: Figure[]; pages: string[]; onDocument?: () => void }) {
   const byN = new Map(figures.map((f) => [f.n, f]));
   // 文字里提到了的图放在提到的位置，没提到的放在最后
   const mentioned = new Set(Array.from(text.matchAll(/\[图(\d+)\]/g), (x) => Number(x[1])));

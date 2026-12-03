@@ -485,7 +485,7 @@ class Daemon:
                 log.info("重新入队上次失败、还没取齐的 %d 个任务（提交详情、题面和测试点）", n)
 
     def run_forever(self) -> None:
-        from ..automation import schedule_reviews, schedule_portraits, schedule_notices
+        from ..automation import schedule_reviews, schedule_portraits, schedule_notices, schedule_recommendations
 
         self.startup()
         log.info("主循环启动，数据源 %d 个", len(self.contexts))
@@ -507,6 +507,7 @@ class Daemon:
             schedule_reviews()
             schedule_portraits()
             schedule_notices()
+            schedule_recommendations()
             if self._reload is not None and time.monotonic() - last_reload >= 60:
                 last_reload = time.monotonic()
                 self._reload_contexts()

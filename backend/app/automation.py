@@ -34,6 +34,7 @@ _last: dict[str, float] = {}
 EVERY = {"rounds": 60.0, "assess": 10.0, "pdftext": 60.0, "labels": 60.0, "quizprep": 15.0, "graph_refresh": 30.0}
 EVERY["portrait"] = 30.0
 EVERY["notices"] = 2.0
+EVERY["recommendations"] = 3600.0
 
 
 def _due(name: str) -> bool:
@@ -47,6 +48,24 @@ def _due(name: str) -> bool:
 _review_worker: threading.Thread | None = None
 _portrait_worker: threading.Thread | None = None
 _notice_worker: threading.Thread | None = None
+_recommendation_worker: threading.Thread | None = None
+
+
+def schedule_recommendations() -> None:
+    """Hourly local fitting; requests read the persisted result and never wait."""
+    global _recommendation_worker
+    if (_recommendation_worker is not None and _recommendation_worker.is_alive()) or not _due("recommendations"):
+        return
+    def run():
+        from .recommendations import fit_course
+        try:
+            for course in ("C", "D"):
+                with db.session_scope() as s:
+                    fit_course(s, course)
+        except Exception:
+            log.exception("推荐排序模型本地拟合失败")
+    _recommendation_worker = threading.Thread(target=run, name="practice-recommendations", daemon=True)
+    _recommendation_worker.start()
 
 
 def schedule_notices() -> None:
