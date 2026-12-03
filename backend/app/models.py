@@ -1052,3 +1052,16 @@ class HumanRating(Base):
     seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)   # 从看到材料到评完用了几秒
     created_at: Mapped[Dt] = _ts()
     __table_args__ = (UniqueConstraint("assessment_id", "rater_id", name="uq_human_rating"),)
+
+
+class ResearchObservation(Base):
+    __tablename__ = "research_observations"
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    actor_id: Mapped[int] = mapped_column(Integer, index=True)
+    user_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    course: Mapped[str] = mapped_column(String(8))
+    snapshot_key: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    ts: Mapped[Dt] = _ts()
+    __table_args__ = (UniqueConstraint("actor_id", "course", "snapshot_key", "kind"),)

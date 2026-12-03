@@ -868,3 +868,20 @@ def status(user: m.User = Depends(student), s: Session = Depends(get_session)) -
             worst["dataTime"] = last_ok.isoformat() if last_ok else None
     return {"xdoj": worst, "unread": _unread(s, user), "dueReviews": review.ready_count(s, user.student_id, user.course),
             "llm": llm.available(), "course": user.course}
+
+
+class ObservationBody(BaseModel):
+    receipt: str = Field(max_length=2000000)
+    kind: str
+
+@router.post("/research/observation")
+def observe_recommendation(body: ObservationBody, user: m.User = Depends(student), s: Session = Depends(get_session)):
+    from .. import observations
+    def authorize(data):
+        if data["audience"] != "student" or data["scope"].get("student") != user.student_id:
+            raise HTTPException(403, "无权记录此推荐。")
+        _problem(s, user, data["problem"])
+    try:
+        return observations.record(s, user, body.receipt, body.kind, authorize)
+    except (ValueError, KeyError):
+        raise HTTPException(400, "推荐记录无效。")

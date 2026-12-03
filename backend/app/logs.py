@@ -39,6 +39,7 @@ from . import db
 from . import models as m
 from .chat.workflow import conversation_key
 from .diagnosis import CHALLENGE_VERSION
+from .observations import participation
 from .quiz import challenge_state
 from .xdoj.assemble import source_text
 from .taxonomy import JUDGEMENTS, KNOWLEDGE_POINTS, course_of, error_name, kp_of_skill, skill_name
@@ -57,10 +58,11 @@ KINDS: dict[str, str] = {
     "decision": "系统的决定（复习先出哪个、出正确还是有错的代码、发不发主动消息）",
     "assess": "理解评估",
     "portrait": "代码画像评估",
+    "recommendation": "推荐展示、点击与后续提交",
 }
 MAX_IDS = 5000   # 开发者全选所有班时也够
 # 导出文件的格式版本：列或 data 里的字段改了就改这个（logs-2：加“栏目”“代码”两列、复习小题全过程、可选提交源码）
-EXPORT_VERSION = "logs-11"
+EXPORT_VERSION = "logs-12"
 MAX_DAYS = 366
 TTL_DAYS = 7
 
@@ -317,7 +319,7 @@ def collect(s: Session, user_ids: list[str], date_from: dt.datetime, date_to: dt
                       "reason": a.reason, "confidence": a.confidence, "outcome": a.outcome, "state": a.state,
                       "tries": a.tries, "changedLines": a.changed_lines, "source": item.source if item else None,
                       "item": item.code if item else None, "hasBug": item.has_bug if item else None,
-                      "protocol": a.protocol, "itemVersion": a.item_version, "judgedHasBug": a.judged_has_bug,
+                      "participation": participation(a), "protocol": a.protocol, "itemVersion": a.item_version, "judgedHasBug": a.judged_has_bug,
                       "judgeCorrect": a.judge_correct, "firstLines": a.first_lines, "locateHit": a.locate_hit,
                       "firstFixPass": a.first_fix_pass, "firstFixClean": a.first_fix_clean, "hints": a.hints,
                       "sampleRuns": a.sample_runs, "skipped": a.skipped, "durationMs": a.duration_ms,
@@ -446,6 +448,10 @@ def collect(s: Session, user_ids: list[str], date_from: dt.datetime, date_to: dt
                 section=SECTION_REVIEW if kind == "review" else "",
                 data={"event": e.kind, "target": e.target})
 
+    if "recommendation" in kinds:
+        from .observations import export_rows
+        for record in export_rows(s, user_ids, course, date_from, date_to):
+            add(**record)
     rows.sort(key=lambda r: (r.time, r.user_id))
     return rows
 
@@ -555,14 +561,14 @@ COLUMNS = [("user_id", "学号"), ("name", "姓名"), ("time", "时间"), ("kind
 
 def versions() -> dict:
     """导出里各指标的版本（定义改了版本号就变，docs/研究数据与指标.md）。"""
-    from . import config, decisions, diagnosis, helpeffect, stuckstats, portrait, codequality
+    from . import config, decisions, diagnosis, helpeffect, stuckstats, portrait, codequality, quiz, observations, recommendations
 
     return {"export": EXPORT_VERSION, "stuck": stuckstats.VERSION, "helpNext": helpeffect.VERSION, "decisions": decisions.VERSION,
             "prompt": config.PROMPT_VERSION, "chatPrompt": config.CHAT_PROMPT_VERSION,
             "portrait": portrait.VERSION, "codePortrait": codequality.VERSION,
-            "diagnosis": diagnosis.VERSION, "quizProtocol": 2,
+            "diagnosis": diagnosis.VERSION, "quizProtocol": quiz.PROTOCOL,
             "graph": config.GRAPH_VERSION,
-            "reviewSchedule": "evidence-priority-1", "mastery": config.MASTERY_VERSION}
+            "reviewSchedule": decisions.RULES["review_pick"], "observations": observations.VERSION, "recommendation": recommendations.VERSION, "mastery": config.MASTERY_VERSION}
 
 
 def render(s: Session, req: m.LogRequest) -> tuple[bytes, str, str]:

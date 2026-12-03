@@ -174,3 +174,22 @@ def idle_work() -> int:
             _last["pdftext"] = -1e9
         done += redone
     return done
+
+
+_backup_worker = None
+EVERY["research_backup"] = 3600.0
+
+def schedule_research_backup():
+    global _backup_worker
+    if (_backup_worker and _backup_worker.is_alive()) or not _due("research_backup"):
+        return
+    def run():
+        from .research_backup import create_backup
+        try:
+            result = create_backup()
+            if result["status"] == "created":
+                log.info("研究数据每日备份完成：%s", result)
+        except Exception:
+            log.exception("研究数据备份失败")
+    _backup_worker = threading.Thread(target=run, name="research-backup", daemon=True)
+    _backup_worker.start()

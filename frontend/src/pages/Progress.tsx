@@ -1,3 +1,4 @@
+import ObservedRecommendation from "../components/ObservedRecommendation";
 // 学情：四图画像、错误与针对练习、提交活动和新题首交表现。
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -53,7 +54,7 @@ export default function Progress() {
               <div className="progress-error-bottom"><span className="note">最近在 <Link to={`/homework/${e.last.key}`} className="link">{e.last.title}</Link> · {shortTime(e.lastTime)}</span>{e.action && <button type="button" className="btn btn-sm btn-primary" onClick={() => navigate(`/review/e${e.action!.labelId}`)}><RotateCcw size={13} />去复习</button>}</div>
             </li>)}</ul>}
           </div>
-          {p.recommendations&&<div className="progress-other-actions"><h3>推荐未做作业</h3>{p.recommendations.length ? p.recommendations.map(item=><div key={item.problem.key}><span>{item.problem.title}<small>{item.reason}</small></span><button type="button" className="btn btn-sm btn-primary" onClick={()=>practice(item.problem.key)}>去做题</button></div>):<p className="note">当前没有可推荐的未做作业题</p>}</div>}
+          {p.recommendations&&<div className="progress-other-actions"><h3>推荐未做作业</h3>{p.recommendations.length ? p.recommendations.map(item=><ObservedRecommendation key={item.problem.key} receipt={item.receipt}><span>{item.problem.title}<small>{item.reason}</small></span><button type="button" className="btn btn-sm btn-primary" onClick={()=>practice(item.problem.key)}>去做题</button></ObservedRecommendation>):<p className="note">当前没有可推荐的未做作业题</p>}</div>}
           {other.length > 0 && <div className="progress-other-actions"><h3>待复习</h3>{other.map((item, i) => <div key={i}><span>{item.kind === "review" ? item.title : item.problem.title}<small>{item.reason}</small></span><button type="button" className="btn btn-sm" onClick={() => act(item)}>{item.kind === "review" ? "去复习" : "打开这道题"}</button></div>)}</div>}
         </Card>
         <Card className="progress-activity-card" title="每周提交" sub={`最近 ${range} 周`} action={<select className="field field-sm" aria-label="趋势时间范围" value={range} onChange={e => setRange(Number(e.target.value))}><option value={4}>近四周</option><option value={8}>近八周</option></select>}>

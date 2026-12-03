@@ -104,6 +104,13 @@ def fit_course(s, course, at=None):
     if row is None:
         row = m.SyncState(server_id=0, key=MODEL_KEY + course)
         s.add(row)
+    # Preserve each fitted state before replacing the online pointer.
+    import hashlib
+    encoded = json.dumps(result, sort_keys=True)
+    result["revision"] = hashlib.sha256(encoded.encode()).hexdigest()
+    history_key = "practice_history:" + course + ":" + result["revision"][:40]
+    if s.get(m.SyncState, (0, history_key)) is None:
+        s.add(m.SyncState(server_id=0, key=history_key, value=json.dumps(result), updated_at=at))
     row.value, row.updated_at = json.dumps(result), at
     return result
 
@@ -171,7 +178,9 @@ def teacher(s, server_id, users, course, allowed, period="week", at=None):
         used_errors.add(error); used_problems.add(pid)
         if len(out) == 3:
             break
-    return out
+    from .observations import receipts
+    return receipts(out, course=course, audience="teacher", scope={"server": server_id, "members": sorted(users), "period": period},
+                    model={"version": VERSION}, candidates=[{"error": e, "skill": sk, "cases": len(groups[e, sk])} for e, sk in ordered])
 
 
 def student(snap, errors):
@@ -218,6 +227,13 @@ def student(snap, errors):
                   f"“{KNOWLEDGE_POINTS.get(kp, '')}”还需要加强，这道未做作业可以继续练习。" if weak else
                   "这是已布置且尚未提交的题，可以继续推进作业。")
         ranked.append(((priority, -probability, key), key, primary, reason))
+    def finish(chosen):
+        from .observations import receipts
+        return receipts([{"problem": snap.problem_view(k), "reason": why} for k, why in chosen],
+            course=snap.course, audience="student", scope={"student": snap.user_id},
+            model={k: v for k, v in cfg.items() if k != "items"},
+            candidates=[{"problem": catalog.problem_key(*key), "skill": skill, "priority": rank[0],
+                         "predictedFirstPass": -rank[1], "reason": reason} for rank, key, skill, reason in sorted(ranked)])
     chosen, used_skills = [], set()
     # Cover different weak skills first, then fill remaining places.
     for diversify in (True, False):
@@ -226,5 +242,5 @@ def student(snap, errors):
                 continue
             chosen.append((key, reason)); used_skills.add(skill)
             if len(chosen) == 3:
-                return [{"problem": snap.problem_view(k), "reason": why} for k, why in chosen]
-    return [{"problem": snap.problem_view(k), "reason": why} for k, why in chosen]
+                return finish(chosen)
+    return finish(chosen)
